@@ -102,7 +102,7 @@ static void put_jmp(uint8_t *from, uint8_t *to, int total_len) {   /* jmp rel32 
 }
 
 /* ---------- state visible to the banner ---------- */
-volatile int g_cars_on, g_rx_on, g_allowed;
+volatile int g_cars_on, g_rx_on, g_allowed, g_ghosts_on;
 static volatile int g_in_race, g_overlay_on = 1; static volatile unsigned g_version; static volatile DWORD g_flash_until;
 static uint8_t **gm_global;                 /* address of the game manager's global variable */
 static uint8_t **custom_root;               /* global holding the Custom event manager (current event, championship) */
@@ -139,6 +139,7 @@ typedef struct {
     void *gm_global;                                     /* +0x18 */
     const char *spotter_name, *codriver_name;            /* +0x20 +0x28 */
     volatile int32_t swaps, swap_refused;                /* +0x30 +0x34 */
+    volatile int32_t ghost_ctl, seen_mask, keep_mask;    /* +0x38 (0 game, 1 forced collisions, 2 ghosts) +0x3c +0x40 */
 } shared_t;
 static shared_t *sh;
 static uint8_t *cars_site, *reset_site, *rx_site, *set_site, *joker_site, *mode_site, *create_site, *audio_site, *hudpost_site;
@@ -205,6 +206,37 @@ static const uint8_t SET_CAVE[] = {
     0x00, 0x00, 0x48, 0x81, 0xc1, 0x10, 0x02, 0x00, 0x00, 0xff, 0xc8, 0x75, 0xc8, 0x41, 0x59, 0x59,
     0x58, 0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0xe9, 0x00, 0x00, 0x00, 0x00,
 };
+
+/* Ghosts (build 1.18.130). Every reason the game has to make a car a ghost (no collisions, transparent) goes
+   through one function that ORs a flag mask into the car physics (RVA 0xda6460). GHOST_CAVE (asm/ghostcave.s)
+   filters that mask in a rally -> RX race: only keep_mask (start-grid overlap, respawn) passes.
+   imm64: shared state at 2, return address at 38. For the optional ghost mode, the per-frame RX ghost update
+   arms reason 9 (sticky ghost) instead of releasing it: byte at RVA 0x66ef47, 01 -> 00. */
+static const uint8_t GHOST_CAVE[] = {
+    0x48, 0xb8, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x83, 0x78, 0x38, 0x01, 0x75, 0x0a,
+    0xf0, 0x09, 0x50, 0x3c, 0x23, 0x50, 0x40, 0x75, 0x01, 0xc3, 0x48, 0x89, 0x5c, 0x24, 0x08, 0x48,
+    0x89, 0x6c, 0x24, 0x10, 0x48, 0xb8, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0xff, 0xe0,
+};
+static uint8_t *ghost_r9;
+static void install_ghosts(uint8_t *mem) {
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew);
+    static const uint8_t SET_ORIG[] = { 0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57 };
+    static const uint8_t R9_ORIG[] = { 0x48,0x8B,0x03,0x41,0xB8,0x09,0x00,0x00,0x00,0xB2,0x01,0x48,0x8B,0xCB,0xFF,0x50,0x40 };
+    if (nt->FileHeader.TimeDateStamp != 0x605cbae3) { rt_log("ghosts: unknown game build, left to the game"); return; }
+    uint8_t *set = mod_base + 0xda6460, *r9 = mod_base + 0x66ef3d;
+    if (memcmp(set, SET_ORIG, sizeof SET_ORIG) || memcmp(r9, R9_ORIG, sizeof R9_ORIG)) { rt_log("ghosts: unexpected bytes, left to the game"); return; }
+    uint8_t *c = mem + 0x880;
+    memcpy(c, GHOST_CAVE, sizeof GHOST_CAVE);
+    uint64_t v1 = (uint64_t)sh, v2 = (uint64_t)(set + 10); memcpy(c + 2, &v1, 8); memcpy(c + 38, &v2, 8);
+    FlushInstructionCache(GetCurrentProcess(), c, sizeof GHOST_CAVE);
+    put_jmp(set, c, 10);
+    ghost_r9 = r9 + 10;
+    rt_log("ghosts: hooks ready (cars that may still ghost: mask %#x)", (unsigned)sh->keep_mask);
+}
+static void set_ghost_mode(int ctl) {
+    sh->ghost_ctl = ctl;
+    if (ghost_r9) { uint8_t b = ctl == 2 ? 0 : 1; write_code(ghost_r9, &b, 1); }
+}
 
 /* looks for a zero-terminated string (preceded by a zero) in the non-executable sections */
 static const char *find_cstr(const char *str) {
@@ -363,6 +395,8 @@ static int install(void) {
             rt_log("RX HUD: spotter send guarded (%p)", site);
         } else rt_log("RX HUD: spotter send signature missing, risk of a crash with pace notes");
     } else { sh->pacenotes = 0; rt_log("pace notes: disabled (signatures missing)"); audio_site = NULL; }
+    sh->keep_mask = ini("GhostKeepMask", 0x281);
+    if (ini("ForceCollisions", 1)) install_ghosts(mem);
     {
         int icons = sh->pacenotes && ini("PaceNoteIcons", 1), bar = ini("GameProgressBar", 1);
         if (icons || bar) install_rally_hud(mem, icons, bar);
@@ -488,6 +522,7 @@ static DWORD WINAPI worker(LPVOID unused) {
     int key_cars = ini("KeyCars", VK_F5), key_rx = ini("KeyRallyToRX", VK_F6), fix_reset = ini("FixResets", 1);
     int key_ov = ini("KeyOverlay", VK_F7), prev_o = 0, tick = 0, progress = ini("ProgressBar", 0);
     int cars_on = ini("CarsAtStart", 0), rx_on = ini("RallyToRXAtStart", 0);
+    int key_gh = ini("KeyGhosts", VK_F8), ghosts_on = ini("GhostsAtStart", 0), prev_g = 0, cur_ghost = -1, was_in_race = 0;
     g_overlay_on = ini("Overlay", 1);
     g_cars_on = cars_on; g_rx_on = rx_on;
     Sleep(2000);
@@ -508,18 +543,32 @@ static DWORD WINAPI worker(LPVOID unused) {
                 else { rx_on = !rx_on; beep(rx_on); rt_log("rally -> RX: %s", rx_on ? "ON" : "OFF"); }
             }
         }
+        int gk = (GetAsyncKeyState(key_gh) & 0x8000) != 0;
+        if (gk && !prev_g && game_focused()) {
+            if (!allowed || g_in_race) { beep(2); rt_log("F8 refused: only in the Custom / Time Trial menus"); }
+            else { ghosts_on = !ghosts_on; beep(ghosts_on); rt_log("ghosts: %s", ghosts_on ? "ON" : "OFF (collisions)"); }
+        }
+        prev_g = gk;
         int o = (GetAsyncKeyState(key_ov) & 0x8000) != 0;
         if (o && !prev_o && game_focused()) { g_overlay_on = !g_overlay_on; rt_log("banner: %s", g_overlay_on ? "shown" : "hidden"); }
         prev_c = c; prev_r = r; prev_o = o;
         if (++tick % 8 == 0) g_in_race = compute_in_race();
-        if (cars_on != g_cars_on || rx_on != g_rx_on || allowed != g_allowed) {
-            if (cars_on != g_cars_on || rx_on != g_rx_on) g_flash_until = GetTickCount() + 4000;
-            g_cars_on = cars_on; g_rx_on = rx_on; g_allowed = allowed; g_version++;
+        if (cars_on != g_cars_on || rx_on != g_rx_on || allowed != g_allowed || ghosts_on != g_ghosts_on) {
+            if (cars_on != g_cars_on || rx_on != g_rx_on || ghosts_on != g_ghosts_on) g_flash_until = GetTickCount() + 4000;
+            g_cars_on = cars_on; g_rx_on = rx_on; g_allowed = allowed; g_ghosts_on = ghosts_on; g_version++;
         }
         if (allowed != last_allowed) { rt_log("game mode %d: %s", sh->mode, allowed ? "allowed" : "disabled"); last_allowed = allowed; }
         int want_cars = cars_on && allowed, want_rx = rx_on && allowed;
         if (want_cars != cur_cars) { set_cars(want_cars); cur_cars = want_cars; }
         if (want_rx && sh->mode == 0 && !g_in_race && tick % 8 == 4) convert_custom_events(sh->laps);
+        /* ghost control is only changed outside a race (flags already set during a race would stay) */
+        int want_ghost = want_rx ? (ghosts_on ? 2 : 1) : 0;
+        if (!g_in_race && want_ghost != cur_ghost) { set_ghost_mode(want_ghost); cur_ghost = want_ghost; }
+        if (was_in_race && !g_in_race) {
+            if (sh->seen_mask) rt_log("ghosts: the game tried ghost flags %#x during the race (kept: %#x)", (unsigned)sh->seen_mask, (unsigned)(sh->seen_mask & sh->keep_mask));
+            sh->seen_mask = 0;
+        }
+        was_in_race = g_in_race;
         if (progress && want_rx && g_in_race) update_progress();
         g_prog_show = progress && want_rx && g_in_race && g_prog_n > 0;
         if (want_rx != cur_rx) { if (!want_rx && cur_rx == 1) restore_custom_events(); sh->rx_active = want_rx; set_joker(want_rx); if (fix_reset) set_reset(want_rx); if (sh->pacenotes) { set_audio(want_rx); set_icons(want_rx); } cur_rx = want_rx; }

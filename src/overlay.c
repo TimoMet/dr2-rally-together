@@ -68,11 +68,13 @@ static void build(UINT W, UINT H) {
     uint32_t *bits; HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
     HFONT font = CreateFontW(-fh, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, NONANTIALIASED_QUALITY, 0, L"Arial");
     SelectObject(dc, bmp); SelectObject(dc, font); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(255,255,255));
-    struct { const wchar_t *t; int set; } seg[8]; int ns = 0;
+    struct { const wchar_t *t; int set; } seg[10]; int ns = 0;
     seg[ns++] = (typeof(seg[0])){ L"RALLY TOGETHER   F5 Mixed car classes: ", 1 };
     seg[ns++] = (typeof(seg[0])){ g_cars_on ? L"ON" : L"OFF", g_cars_on && g_allowed ? 2 : 3 };
     seg[ns++] = (typeof(seg[0])){ L"     F6 Rally → RX: ", 1 };
     seg[ns++] = (typeof(seg[0])){ g_rx_on ? L"ON" : L"OFF", g_rx_on && g_allowed ? 2 : 3 };
+    seg[ns++] = (typeof(seg[0])){ L"     F8 Ghosts: ", 1 };
+    seg[ns++] = (typeof(seg[0])){ g_ghosts_on ? L"ON" : L"OFF", g_ghosts_on && g_rx_on && g_allowed ? 2 : 3 };
     if (!g_allowed) seg[ns++] = (typeof(seg[0])){ L"     (only active in Custom / Time Trial)", 3 };
     /* total width, for centering */
     int total = 0; for (int i = 0; i < ns; i++) { SIZE s; GetTextExtentPoint32W(dc, seg[i].t, (int)wcslen(seg[i].t), &s); total += s.cx; }

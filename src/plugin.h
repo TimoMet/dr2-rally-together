@@ -1,6 +1,6 @@
 #pragma once
 void rt_log(const char *fmt, ...);
-extern volatile int g_cars_on, g_rx_on, g_allowed;
+extern volatile int g_cars_on, g_rx_on, g_allowed, g_ghosts_on;
 int overlay_visible(void);
 unsigned overlay_version(void);
 int overlay_install(void);
