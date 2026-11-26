@@ -135,7 +135,7 @@ static int compute_in_race(void) {
 /* ---------- state shared with the injected code ---------- */
 typedef struct {
     volatile int32_t rx_active, laps, mode, mode_seen;   /* +0x00 +0x04 +0x08 +0x0c */
-    volatile int32_t pacenotes, pad;                     /* +0x10 */
+    volatile int32_t pacenotes, rally_hud;               /* +0x10, +0x14 (bit 0 icons, bit 1 progress bar) */
     void *gm_global;                                     /* +0x18 */
     const char *spotter_name, *codriver_name;            /* +0x20 +0x28 */
     volatile int32_t swaps, swap_refused;                /* +0x30 +0x34 */
@@ -221,48 +221,73 @@ static const char *find_cstr(const char *str) {
 
 
 /* ---------- pace note icons (build 1.18.130 only) ---------- */
-/* Code injected in the HUD mode switch (Rallycross case): adds the co-driver call HUD element to the
-   Rallycross element list. Source: asm/osdcave.s. imm64: type id at 9 and 60, find-in-list at 19,
-   shared state at 36, find-global at 70, push_back at 97, return address at 116. */
+/* Rally HUD in rally -> RX mode (build 1.18.130). The game shows the co-driver call icons, the stage progress bar
+   and the splits only when the HUD manager's flag osd+0xb7 ("rally HUD") is set, and it sets it only for rally races.
+   B7_CAVE (asm/b7cave.s) also sets it for an RX race on a point-to-point route while rally -> RX is on.
+   imm64: shared state at 16, "route is a circuit" at 42, return address at 61. */
+static const uint8_t B7_CAVE[] = {
+    0x39, 0x73, 0x18, 0x0f, 0x94, 0xc0, 0x74, 0x33, 0x83, 0x7b, 0x18, 0x01, 0x75, 0x2d, 0x49, 0xbb,
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x41, 0x83, 0x3b, 0x00, 0x74, 0x1b, 0x41, 0x83,
+    0x7b, 0x14, 0x00, 0x74, 0x14, 0x48, 0x89, 0xd9, 0x49, 0xbb, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+    0x22, 0x22, 0x41, 0xff, 0xd3, 0x34, 0x01, 0xeb, 0x02, 0x31, 0xc0, 0x49, 0xbb, 0x33, 0x33, 0x33,
+    0x33, 0x33, 0x33, 0x33, 0x33, 0x41, 0xff, 0xe3,
+};
+/* OSD_CAVE (asm/osdcave.s), hooked in the HUD mode switch: adds the icons and the progress bar to the Rallycross
+   element list. imm64: shared state at 2 and 41, type ids at 26 and 60, return at 82, find-in-list at 109,
+   find-global at 132, push_back at 159. */
 static const uint8_t OSD_CAVE[] = {
-    0x48, 0x8d, 0x8f, 0x68, 0x02, 0x00, 0x00, 0x48, 0xba, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
-    0x11, 0x48, 0xb8, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0xff, 0xd0, 0x48, 0x85, 0xc0,
-    0x75, 0x49, 0x48, 0xb8, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x83, 0x38, 0x00, 0x74,
-    0x3a, 0x83, 0x78, 0x10, 0x00, 0x74, 0x34, 0x48, 0x89, 0xf9, 0x48, 0xba, 0x11, 0x11, 0x11, 0x11,
-    0x11, 0x11, 0x11, 0x11, 0x48, 0xb8, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0xff, 0xd0,
-    0x48, 0x85, 0xc0, 0x74, 0x16, 0x48, 0x8d, 0x8f, 0x68, 0x02, 0x00, 0x00, 0x48, 0x89, 0xc2, 0x48,
-    0xb8, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xff, 0xd0, 0x48, 0x8d, 0x8f, 0x68, 0x02,
-    0x00, 0x00, 0x48, 0xb8, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0xff, 0xe0,
+    0x48, 0xb8, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x83, 0x38, 0x00, 0x74, 0x3a, 0xf7,
+    0x40, 0x14, 0x01, 0x00, 0x00, 0x00, 0x74, 0x0f, 0x48, 0xba, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+    0x22, 0x22, 0xe8, 0x35, 0x00, 0x00, 0x00, 0x48, 0xb8, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0xf7, 0x40, 0x14, 0x02, 0x00, 0x00, 0x00, 0x74, 0x0f, 0x48, 0xba, 0x33, 0x33, 0x33, 0x33,
+    0x33, 0x33, 0x33, 0x33, 0xe8, 0x13, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x8f, 0x68, 0x02, 0x00, 0x00,
+    0x48, 0xb8, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0xff, 0xe0, 0x53, 0x48, 0x83, 0xec,
+    0x20, 0x48, 0x89, 0xd3, 0x48, 0x8d, 0x8f, 0x68, 0x02, 0x00, 0x00, 0x48, 0xb8, 0x44, 0x44, 0x44,
+    0x44, 0x44, 0x44, 0x44, 0x44, 0xff, 0xd0, 0x48, 0x85, 0xc0, 0x75, 0x2d, 0x48, 0x89, 0xf9, 0x48,
+    0x89, 0xda, 0x48, 0xb8, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xff, 0xd0, 0x48, 0x85,
+    0xc0, 0x74, 0x16, 0x48, 0x8d, 0x8f, 0x68, 0x02, 0x00, 0x00, 0x48, 0x89, 0xc2, 0x48, 0xb8, 0x66,
+    0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0xff, 0xd0, 0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3,
 };
 static uint8_t *osd_hook, *cdui_call; static int32_t cdui_call_orig, cdui_call_global;
 static void put64(uint8_t *at, uint64_t v) { memcpy(at, &v, 8); }
-static void install_icons(uint8_t *mem) {
+static void install_rally_hud(uint8_t *mem, int icons, int bar) {
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew);
     static const uint8_t HOOK_ORIG[] = { 0x48,0x8D,0x8F,0x68,0x02,0x00,0x00,0xEB,0x22 };
     static const uint8_t CALL_ORIG[] = { 0xE8,0xD6,0xA9,0xC8,0xFF };
-    if (nt->FileHeader.TimeDateStamp != 0x605cbae3) { rt_log("pace note icons: unknown game build, disabled"); return; }
-    uint8_t *hook = mod_base + 0x180c4a, *call = mod_base + 0x4f6cb5;
-    if (memcmp(hook, HOOK_ORIG, sizeof HOOK_ORIG) || memcmp(call, CALL_ORIG, sizeof CALL_ORIG)) {
-        rt_log("pace note icons: unexpected bytes, disabled"); return;
+    static const uint8_t B7_ORIG[] = { 0x39,0x73,0x18,0x0F,0x94,0xC0,0xEB,0x02 };
+    if (nt->FileHeader.TimeDateStamp != 0x605cbae3) { rt_log("rally HUD: unknown game build, disabled"); return; }
+    uint8_t *hook = mod_base + 0x180c4a, *call = mod_base + 0x4f6cb5, *b7 = mod_base + 0x18793a;
+    if (memcmp(hook, HOOK_ORIG, sizeof HOOK_ORIG) || memcmp(call, CALL_ORIG, sizeof CALL_ORIG) || memcmp(b7, B7_ORIG, sizeof B7_ORIG)) {
+        rt_log("rally HUD: unexpected bytes, disabled"); return;
     }
+    sh->rally_hud = (icons ? 1 : 0) | (bar ? 2 : 0);
     uint8_t *c = mem + 0x500;
     memcpy(c, OSD_CAVE, sizeof OSD_CAVE);
-    uint64_t type_id = (uint64_t)(mod_base + 0x15e2064);
-    put64(c + 9, type_id); put64(c + 60, type_id);
-    put64(c + 19, (uint64_t)(mod_base + 0x181800));
-    put64(c + 36, (uint64_t)sh);
-    put64(c + 70, (uint64_t)(mod_base + 0x181790));
-    put64(c + 97, (uint64_t)(mod_base + 0x17a680));
-    put64(c + 116, (uint64_t)(mod_base + 0x180c75));
+    put64(c + 2, (uint64_t)sh); put64(c + 41, (uint64_t)sh);
+    put64(c + 26, (uint64_t)(mod_base + 0x15e2064));   /* OsdCodriverCallInterface */
+    put64(c + 60, (uint64_t)(mod_base + 0x15e176c));   /* OsdProgressBarInterface */
+    put64(c + 82, (uint64_t)(mod_base + 0x180c75));
+    put64(c + 109, (uint64_t)(mod_base + 0x181800));
+    put64(c + 132, (uint64_t)(mod_base + 0x181790));
+    put64(c + 159, (uint64_t)(mod_base + 0x17a680));
     FlushInstructionCache(GetCurrentProcess(), c, sizeof OSD_CAVE);
+    uint8_t *d = mem + 0x600;
+    memcpy(d, B7_CAVE, sizeof B7_CAVE);
+    put64(d + 16, (uint64_t)sh);
+    put64(d + 42, (uint64_t)(mod_base + 0x42d620));
+    put64(d + 61, (uint64_t)(mod_base + 0x187944));
+    FlushInstructionCache(GetCurrentProcess(), d, sizeof B7_CAVE);
     put_jmp(hook, c, 9);
+    put_jmp(b7, d, 8);
     osd_hook = hook;
     /* when the co-driver monitor looks up its HUD element, search all HUD elements instead of the
        current mode's list only (call 0x181690 -> 0x181790, same arguments) */
-    cdui_call = call;
-    cdui_call_orig = *(int32_t *)(call + 1);
-    cdui_call_global = (int32_t)((mod_base + 0x181790) - (call + 5));
-    rt_log("pace note icons: hooks ready");
+    if (icons) {
+        cdui_call = call;
+        cdui_call_orig = *(int32_t *)(call + 1);
+        cdui_call_global = (int32_t)((mod_base + 0x181790) - (call + 5));
+    }
+    rt_log("rally HUD: hooks ready (pace note icons %s, stage progress bar %s)", icons ? "on" : "off", bar ? "on" : "off");
 }
 static void set_icons(int on) {
     if (!cdui_call) return;
@@ -338,7 +363,10 @@ static int install(void) {
             rt_log("RX HUD: spotter send guarded (%p)", site);
         } else rt_log("RX HUD: spotter send signature missing, risk of a crash with pace notes");
     } else { sh->pacenotes = 0; rt_log("pace notes: disabled (signatures missing)"); audio_site = NULL; }
-    if (sh->pacenotes && ini("PaceNoteIcons", 1)) install_icons(mem);
+    {
+        int icons = sh->pacenotes && ini("PaceNoteIcons", 1), bar = ini("GameProgressBar", 1);
+        if (icons || bar) install_rally_hud(mem, icons, bar);
+    }
     put_jmp(rx_site + 0x15, rx, 7);
     rt_log("joker rule: %s", joker_site ? "found (no DSQ for a missed joker in rally -> RX mode)" : "not found, you may be disqualified at the finish");
     if (set_site) {
@@ -458,7 +486,7 @@ static int game_focused(void) {
 
 static DWORD WINAPI worker(LPVOID unused) {
     int key_cars = ini("KeyCars", VK_F5), key_rx = ini("KeyRallyToRX", VK_F6), fix_reset = ini("FixResets", 1);
-    int key_ov = ini("KeyOverlay", VK_F7), prev_o = 0, tick = 0, progress = ini("ProgressBar", 1);
+    int key_ov = ini("KeyOverlay", VK_F7), prev_o = 0, tick = 0, progress = ini("ProgressBar", 0);
     int cars_on = ini("CarsAtStart", 0), rx_on = ini("RallyToRXAtStart", 0);
     g_overlay_on = ini("Overlay", 1);
     g_cars_on = cars_on; g_rx_on = rx_on;
