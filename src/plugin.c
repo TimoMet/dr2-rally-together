@@ -105,6 +105,8 @@ static void put_jmp(uint8_t *from, uint8_t *to, int total_len) {   /* jmp rel32 
 volatile int g_cars_on, g_rx_on, g_allowed;
 static volatile int g_in_race, g_overlay_on = 1; static volatile unsigned g_version; static volatile DWORD g_flash_until;
 static uint8_t **gm_global;                 /* address of the game manager's global variable */
+static uint8_t **custom_root;               /* global holding the Custom event manager (current event, championship) */
+static uint8_t **veh_root;                  /* global whose object holds the vehicle vector at +0x298 */
 static uintptr_t ingame_vt;                 /* vtable of the "StateIngame" state (known build only) */
 int overlay_visible(void) { return g_overlay_on && (!g_in_race || (int)(g_flash_until - GetTickCount()) > 0); }
 unsigned overlay_version(void) { return g_version; }
@@ -287,7 +289,11 @@ static int install(void) {
     uint8_t *getter = find_sig("48 8B 05 ?? ?? ?? ?? C3 CC CC CC CC CC CC CC CC 40 53 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B D9", 0);
     if (getter) gm_global = (uint8_t **)(getter + 7 + *(int32_t *)(getter + 3));
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp == 0x605cbae3) ingame_vt = (uintptr_t)mod_base + 0x124c2b8;
+    if (nt->FileHeader.TimeDateStamp == 0x605cbae3) {
+        ingame_vt = (uintptr_t)mod_base + 0x124c2b8;
+        custom_root = (uint8_t **)(mod_base + 0x16953c0);
+        veh_root = (uint8_t **)(mod_base + 0x16952f8);
+    }
     rt_log("game manager: %p, race detection: %s", gm_global, ingame_vt ? "yes" : "no (unknown build)");
     uint8_t *mem = alloc_near(rx_site, 0x1000);
     if (!mem) { rt_log("ERROR: no memory near the module."); return 0; }
@@ -377,13 +383,82 @@ static void beep(int kind) {
     memcpy(wav + 32, &ba, 2); memcpy(wav + 34, &bits, 2); memcpy(wav + 36, "data", 4); memcpy(wav + 40, &data, 4);
     PlaySoundA((LPCSTR)wav, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
 }
+
+/* ---------- Custom events: rally -> RX already in the menu (build 1.18.130) ----------
+   The race start copies the event stored in the Custom championship into the current event. Converting the event
+   at that moment is too late (part of the race was already prepared as a rally and the game crashes), so the worker
+   converts the stored events while we are in the menu, which is what "apply the event settings" used to do. */
+static int wr(void *a, const void *in, size_t n) { SIZE_T put = 0; return WriteProcessMemory(GetCurrentProcess(), a, in, n, &put) && put == n; }
+typedef struct { uint8_t *ev, *heats; } conv_t;
+static conv_t conv[32]; static int nconv;
+static void convert_event(uint8_t *e, int laps) {
+    int32_t type, nh; uint8_t *h;
+    if (!rd(e + 0x18, &type, 4) || type != 0) return;                 /* rally events only */
+    if (!rd(e + 0x60, &h, 8) || !rd(e + 0x70, &nh, 4) || !h || nh <= 0 || nh > 32) return;
+    int32_t one = 1, four = 4, zero = 0;
+    wr(e + 0x18, &one, 4);
+    for (int i = 0; i < nh; i++) {
+        uint8_t *x = h + i * 0x210; int32_t t;
+        if (!rd(x + 0x28, &t, 4) || t != 1) continue;                 /* RallycrossStageType Invalid -> Final */
+        wr(x + 0x28, &four, 4); wr(x + 0x1b0, &one, 4); wr(x + 0x1b4, &zero, 4);
+        if (laps > 0) wr(x + 0x194, &laps, 4);
+    }
+    int k; for (k = 0; k < nconv && conv[k].ev != e; k++) ;
+    if (k == nconv && nconv < 32) nconv++;
+    if (k < 32) conv[k] = (conv_t){ e, h };
+}
+/* the events the game currently holds (current event + championship); only valid pointers are returned */
+static int custom_events(uint8_t **out, int max) {
+    uint8_t *g; int n = 0;
+    if (!custom_root || !rd(custom_root, &g, 8) || !g) return 0;
+    out[n++] = g + 0x98eb0;
+    uint8_t *list; uint64_t cnt;
+    if (rd(g + 0x380, &list, 8) && rd(g + 0x390, &cnt, 8) && list && cnt <= 16)
+        for (uint64_t i = 0; i < cnt && n < max; i++) out[n++] = list + i * 0x1940;
+    return n;
+}
+static void convert_custom_events(int laps) {
+    uint8_t *ev[20]; int n = custom_events(ev, 20);
+    for (int i = 0; i < n; i++) convert_event(ev[i], laps);
+}
+/* F6 off: puts back the events we converted, if the game still holds them unchanged */
+static void restore_custom_events(void) {
+    uint8_t *ev[20]; int n = custom_events(ev, 20), done = 0;
+    for (int i = 0; i < n; i++) for (int k = 0; k < nconv; k++) {
+        uint8_t *h; int32_t type, nh, zero = 0, one = 1;
+        if (conv[k].ev != ev[i] || !rd(ev[i] + 0x60, &h, 8) || h != conv[k].heats || !rd(ev[i] + 0x18, &type, 4) || type != 1) continue;
+        wr(ev[i] + 0x18, &zero, 4);
+        if (rd(ev[i] + 0x70, &nh, 4) && nh > 0 && nh <= 32)
+            for (int j = 0; j < nh; j++) { int32_t t; if (rd(h + j * 0x210 + 0x28, &t, 4) && t == 4) wr(h + j * 0x210 + 0x28, &one, 4); }
+        done++;
+    }
+    if (nconv) rt_log("rally -> RX off: %d event(s) put back to rally", done);
+    nconv = 0;
+}
+
+/* ---------- stage progress of every car (build 1.18.130) ---------- */
+volatile int g_prog_n, g_prog_show; volatile float g_prog[16];   /* 0..1 along the stage, < 0 = no car */
+static void update_progress(void) {
+    uint8_t *o, *b, *e; int n = 0;
+    if (veh_root && rd(veh_root, &o, 8) && o && rd(o + 0x2a0, &b, 8) && rd(o + 0x2a8, &e, 8) && b && e >= b && e - b <= 16 * 8) {
+        for (uint8_t *p = b; p < e; p += 8) {
+            uint8_t *v, *a, *c; float dist = 0, ratio = -1;
+            if (!rd(p, &v, 8) || !v) { g_prog[n++] = -1; continue; }
+            rd(v + 0x374, &dist, 4);
+            if (rd(v + 0xb0, &a, 8) && a && rd(a + 0x120, &c, 8) && c) rd(c + 0x44, &ratio, 4);
+            g_prog[n++] = (dist > 0 && ratio >= 0 && ratio <= 1.05f) ? (ratio > 1 ? 1 : ratio) : -1;
+        }
+    }
+    g_prog_n = n;
+}
+
 static int game_focused(void) {
     DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid); return pid == GetCurrentProcessId();
 }
 
 static DWORD WINAPI worker(LPVOID unused) {
     int key_cars = ini("KeyCars", VK_F5), key_rx = ini("KeyRallyToRX", VK_F6), fix_reset = ini("FixResets", 1);
-    int key_ov = ini("KeyOverlay", VK_F7), prev_o = 0, tick = 0;
+    int key_ov = ini("KeyOverlay", VK_F7), prev_o = 0, tick = 0, progress = ini("ProgressBar", 1);
     int cars_on = ini("CarsAtStart", 0), rx_on = ini("RallyToRXAtStart", 0);
     g_overlay_on = ini("Overlay", 1);
     g_cars_on = cars_on; g_rx_on = rx_on;
@@ -416,7 +491,10 @@ static DWORD WINAPI worker(LPVOID unused) {
         if (allowed != last_allowed) { rt_log("game mode %d: %s", sh->mode, allowed ? "allowed" : "disabled"); last_allowed = allowed; }
         int want_cars = cars_on && allowed, want_rx = rx_on && allowed;
         if (want_cars != cur_cars) { set_cars(want_cars); cur_cars = want_cars; }
-        if (want_rx != cur_rx) { sh->rx_active = want_rx; set_joker(want_rx); if (fix_reset) set_reset(want_rx); if (sh->pacenotes) { set_audio(want_rx); set_icons(want_rx); } cur_rx = want_rx; }
+        if (want_rx && sh->mode == 0 && !g_in_race && tick % 8 == 4) convert_custom_events(sh->laps);
+        if (progress && want_rx && g_in_race) update_progress();
+        g_prog_show = progress && want_rx && g_in_race && g_prog_n > 0;
+        if (want_rx != cur_rx) { if (!want_rx && cur_rx == 1) restore_custom_events(); sh->rx_active = want_rx; set_joker(want_rx); if (fix_reset) set_reset(want_rx); if (sh->pacenotes) { set_audio(want_rx); set_icons(want_rx); } cur_rx = want_rx; }
         if (sh->swaps != last_swaps || sh->swap_refused != last_refused) {
             rt_log("pace notes: co-driver created %d times, refused %d times (not a stage?)", sh->swaps, sh->swap_refused);
             last_swaps = sh->swaps; last_refused = sh->swap_refused;

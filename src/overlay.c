@@ -91,8 +91,30 @@ static DXGI_FORMAT rtv_format(DXGI_FORMAT f) {
     default: return f;
     }
 }
+/* Stage progress: a horizontal track at the top of the screen, one mark per car (yours in green, ahead of the others). */
+static void draw_progress(ID3D11DeviceContext1 *ctx1, ID3D11RenderTargetView *rtv, UINT W, UINT H) {
+    int n = g_prog_n; if (n > 16) n = 16;
+    LONG x0 = (LONG)W * 3 / 10, x1 = (LONG)W * 7 / 10, y = (LONG)H * 3 / 100, th = (LONG)H / 270 + 1;
+    LONG mw = (LONG)H / 220 + 2, mh = (LONG)H / 55, pad = (LONG)H / 200;
+    D3D11_RECT bg = { x0 - pad, y - mh / 2 - pad, x1 + pad, y + mh / 2 + pad }, track = { x0, y - th / 2, x1, y + th / 2 + 1 };
+    D3D11_RECT ends[2] = { { x0 - 1, y - mh / 2, x0 + 1, y + mh / 2 }, { x1 - 1, y - mh / 2, x1 + 1, y + mh / 2 } };
+    D3D11_RECT others[16]; int no = 0, have_me = 0; D3D11_RECT me = {0};
+    for (int i = 0; i < n; i++) {
+        float p = g_prog[i]; if (p < 0) continue;
+        LONG x = x0 + (LONG)(p * (float)(x1 - x0));
+        if (i == 0) { me = (D3D11_RECT){ x - mw, y - mh / 2 - pad / 2, x + mw, y + mh / 2 + pad / 2 }; have_me = 1; }
+        else others[no++] = (D3D11_RECT){ x - mw / 2, y - mh / 2, x + mw / 2 + 1, y + mh / 2 };
+    }
+    static const float cbg[4] = {0.03f,0.03f,0.04f,1}, ctr[4] = {0.45f,0.45f,0.45f,1}, coth[4] = {0.95f,0.95f,0.95f,1}, cme[4] = {0.30f,0.95f,0.35f,1};
+    ID3D11DeviceContext1_ClearView(ctx1, (ID3D11View *)rtv, cbg, &bg, 1);
+    ID3D11DeviceContext1_ClearView(ctx1, (ID3D11View *)rtv, ctr, &track, 1);
+    ID3D11DeviceContext1_ClearView(ctx1, (ID3D11View *)rtv, ctr, ends, 2);
+    if (no) ID3D11DeviceContext1_ClearView(ctx1, (ID3D11View *)rtv, coth, others, no);
+    if (have_me) ID3D11DeviceContext1_ClearView(ctx1, (ID3D11View *)rtv, cme, &me, 1);
+}
 static void draw(IDXGISwapChain *sc) {
-    if (!overlay_visible()) return;
+    int banner = overlay_visible(), prog = g_prog_show;
+    if (!banner && !prog) return;
     ID3D11Device *dev = NULL; ID3D11DeviceContext *ctx = NULL; ID3D11DeviceContext1 *ctx1 = NULL;
     ID3D11Texture2D *bb = NULL; ID3D11RenderTargetView *rtv = NULL;
     if (FAILED(IDXGISwapChain_GetDevice(sc, &IID_ID3D11Device, (void **)&dev))) return;
@@ -104,6 +126,8 @@ static void draw(IDXGISwapChain *sc) {
     rd.Format = rtv_format(td.Format);
     rd.ViewDimension = td.SampleDesc.Count > 1 ? D3D11_RTV_DIMENSION_TEXTURE2DMS : D3D11_RTV_DIMENSION_TEXTURE2D;
     if (FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)bb, &rd, &rtv))) goto out;
+    if (prog) draw_progress(ctx1, rtv, td.Width, td.Height);
+    if (!banner) goto out;
     unsigned v = overlay_version();
     if (v != built_version || td.Width != built_w || td.Height != built_h) { build(td.Width, td.Height); built_version = v; built_w = td.Width; built_h = td.Height; }
     for (int i = 0; i < NSETS; i++)
