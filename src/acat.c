@@ -139,7 +139,7 @@ typedef struct {
     volatile int32_t swaps, swap_refused;                /* +0x30 +0x34 */
 } shared_t;
 static shared_t *sh;
-static uint8_t *cars_site, *reset_site, *rx_site, *mode_site, *create_site, *audio_site, *hudpost_site;
+static uint8_t *cars_site, *reset_site, *rx_site, *set_site, *mode_site, *create_site, *audio_site, *hudpost_site;
 
 /* Code injected where the game copies each event of a Custom championship (rdx = event). */
 static const uint8_t RX_CAVE[] = {
@@ -188,6 +188,20 @@ static const uint8_t CD_CAVE[] = {
     0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x4c, 0x8b, 0x40, 0x28, 0xf0, 0xff,
     0x40, 0x30, 0xeb, 0x0e, 0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xf0, 0xff,
     0x40, 0x34, 0x48, 0x8d, 0x55, 0xcf, 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+
+/* Code injected at the entry of the game's "set current event" function (r8 = event). Every path that picks the
+   event to run goes through it, so a new rally event becomes rallycross without editing and applying its settings.
+   Source: asm/setcave.s. imm64 &sh at 6, rel32 back to entry+6 at the end. */
+static const uint8_t SET_CAVE[] = {
+    0x50, 0x51, 0x41, 0x51, 0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x83, 0x38,
+    0x00, 0x74, 0x5a, 0x4d, 0x85, 0xc0, 0x74, 0x55, 0x41, 0xc7, 0x40, 0x18, 0x01, 0x00, 0x00, 0x00,
+    0x44, 0x8b, 0x48, 0x04, 0x49, 0x8b, 0x48, 0x60, 0x41, 0x8b, 0x40, 0x70, 0x48, 0x85, 0xc9, 0x74,
+    0x3c, 0x85, 0xc0, 0x74, 0x38, 0x83, 0x79, 0x28, 0x01, 0x75, 0x27, 0xc7, 0x41, 0x28, 0x04, 0x00,
+    0x00, 0x00, 0xc7, 0x81, 0xb0, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xc7, 0x81, 0xb4, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x45, 0x85, 0xc9, 0x74, 0x07, 0x44, 0x89, 0x89, 0x94, 0x01,
+    0x00, 0x00, 0x48, 0x81, 0xc1, 0x10, 0x02, 0x00, 0x00, 0xff, 0xc8, 0x75, 0xc8, 0x41, 0x59, 0x59,
+    0x58, 0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0xe9, 0x00, 0x00, 0x00, 0x00,
 };
 
 /* looks for a zero-terminated string (preceded by a zero) in the non-executable sections */
@@ -261,6 +275,7 @@ static int install(void) {
     reset_site = find_sig("48 8B D8 E8 ?? ?? ?? ?? 83 7B 18 01 75 52 48 8B 47 78 48 63 0D", 0);
     rx_site    = find_sig("49 03 56 30 0F B6 42 08 88 44 24 28 48 8B 42 10 48 89 44 24 30 8B 42 18 89 44 24 38", 0);
     mode_site  = find_sig("89 91 50 01 00 00 C3", 0);
+    set_site   = find_sig("48 89 5C 24 08 57 48 83 EC 20 8B FA 48 8B D9 48 81 C1 B0 8E 09 00 49 8B D0 E8", 0);
     create_site = find_sig("4C 8B 45 B7 48 8D 55 CF 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 45 CF 48 3B 05", 0);
     hudpost_site = find_sig("48 8D 4C 24 50 E8 ?? ?? ?? ?? 48 8B C8 48 8D 55 C0 E8 ?? ?? ?? ?? 48 8D 4C 24 50", 0);
     audio_site  = find_sig("E8 ?? ?? ?? ?? 48 8B D8 48 85 C0 74 19 48 8B C8 E8 ?? ?? ?? ?? 83 7B 18 01 75 0B B8 01 00 00 00 48 83 C4 20 5B C3 33 C0", 0);
@@ -318,6 +333,14 @@ static int install(void) {
     } else { sh->pacenotes = 0; acat_log("pace notes: disabled (signatures missing)"); audio_site = NULL; }
     if (sh->pacenotes && ini("PaceNoteIcons", 1)) install_icons(mem);
     put_jmp(rx_site + 0x15, rx, 7);
+    if (set_site) {
+        uint8_t *sc = mem + 0x700;
+        memcpy(sc, SET_CAVE, sizeof SET_CAVE); memcpy(sc + 6, &p, 8);   /* p == sh */
+        int32_t r5 = (int32_t)((set_site + 6) - (sc + sizeof SET_CAVE)); memcpy(sc + sizeof SET_CAVE - 4, &r5, 4);
+        FlushInstructionCache(GetCurrentProcess(), sc, sizeof SET_CAVE);
+        put_jmp(set_site, sc, 6);
+        acat_log("rally -> RX: applied when the event is picked (%p)", set_site);
+    } else acat_log("rally -> RX: event picker not found, apply the event settings once to switch it");
     acat_log("hooks installed (injected code at %p)", mem);
     return 1;
 }
