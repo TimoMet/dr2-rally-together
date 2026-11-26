@@ -1,6 +1,6 @@
 /*
- * ACAT-DR2: Any Car Any Track for DiRT Rally 2.0 (Steam build 1.18.130).
- * Independent rewrite, inspired by MC's ACAT mod (2020-2021).
+ * Rally Together for DiRT Rally 2.0 (Steam build 1.18.130).
+ * Rallycross on rally stages, with the other cars on the road. Inspired by MC's ACAT mod (2020-2021).
  *
  *  F5: mixed car classes (RX cars in rally, rally cars in RX)
  *  F6: rally -> rallycross (an RX race on a rally stage):
@@ -12,7 +12,7 @@
  *  Only active in Custom and Time Trial (no challenges, career, leagues, Racenet).
  *
  * Loading: rename to dinput8.dll in the game folder (standalone proxy)
- *          or to ACAT.asi with Ultimate ASI Loader.
+ *          or to RallyTogether.asi with Ultimate ASI Loader.
  * Under Proton: Steam launch options  WINEDLLOVERRIDES="dinput8=n,b" %command%
  */
 #define WIN32_LEAN_AND_MEAN
@@ -23,7 +23,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
-#include "acat.h"
+#include "plugin.h"
 
 /* ---------- proxy dinput8 ---------- */
 static HMODULE real_dinput8;
@@ -47,14 +47,14 @@ LPCVOID WINAPI GetdfDIJoystick(void) { FARPROC f = real("GetdfDIJoystick"); retu
 /* ---------- log and settings ---------- */
 static HMODULE self;
 static char dir[MAX_PATH], log_path[MAX_PATH], ini_path[MAX_PATH];
-void acat_log(const char *fmt, ...) {
+void rt_log(const char *fmt, ...) {
     FILE *f = fopen(log_path, "a"); if (!f) return;
     SYSTEMTIME t; GetLocalTime(&t);
     fprintf(f, "%02d:%02d:%02d ", t.wHour, t.wMinute, t.wSecond);
     va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a);
     fputc('\n', f); fclose(f);
 }
-static int ini(const char *key, int def) { return GetPrivateProfileIntA("ACAT", key, def, ini_path); }
+static int ini(const char *key, int def) { return GetPrivateProfileIntA("RallyTogether", key, def, ini_path); }
 
 /* ---------- signature scanning in the game module ---------- */
 static uint8_t *mod_base; static size_t mod_size;
@@ -139,7 +139,7 @@ typedef struct {
     volatile int32_t swaps, swap_refused;                /* +0x30 +0x34 */
 } shared_t;
 static shared_t *sh;
-static uint8_t *cars_site, *reset_site, *rx_site, *set_site, *mode_site, *create_site, *audio_site, *hudpost_site;
+static uint8_t *cars_site, *reset_site, *rx_site, *set_site, *joker_site, *mode_site, *create_site, *audio_site, *hudpost_site;
 
 /* Code injected where the game copies each event of a Custom championship (rdx = event). */
 static const uint8_t RX_CAVE[] = {
@@ -238,10 +238,10 @@ static void install_icons(uint8_t *mem) {
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew);
     static const uint8_t HOOK_ORIG[] = { 0x48,0x8D,0x8F,0x68,0x02,0x00,0x00,0xEB,0x22 };
     static const uint8_t CALL_ORIG[] = { 0xE8,0xD6,0xA9,0xC8,0xFF };
-    if (nt->FileHeader.TimeDateStamp != 0x605cbae3) { acat_log("pace note icons: unknown game build, disabled"); return; }
+    if (nt->FileHeader.TimeDateStamp != 0x605cbae3) { rt_log("pace note icons: unknown game build, disabled"); return; }
     uint8_t *hook = mod_base + 0x180c4a, *call = mod_base + 0x4f6cb5;
     if (memcmp(hook, HOOK_ORIG, sizeof HOOK_ORIG) || memcmp(call, CALL_ORIG, sizeof CALL_ORIG)) {
-        acat_log("pace note icons: unexpected bytes, disabled"); return;
+        rt_log("pace note icons: unexpected bytes, disabled"); return;
     }
     uint8_t *c = mem + 0x500;
     memcpy(c, OSD_CAVE, sizeof OSD_CAVE);
@@ -260,7 +260,7 @@ static void install_icons(uint8_t *mem) {
     cdui_call = call;
     cdui_call_orig = *(int32_t *)(call + 1);
     cdui_call_global = (int32_t)((mod_base + 0x181790) - (call + 5));
-    acat_log("pace note icons: hooks ready");
+    rt_log("pace note icons: hooks ready");
 }
 static void set_icons(int on) {
     if (!cdui_call) return;
@@ -275,21 +275,22 @@ static int install(void) {
     reset_site = find_sig("48 8B D8 E8 ?? ?? ?? ?? 83 7B 18 01 75 52 48 8B 47 78 48 63 0D", 0);
     rx_site    = find_sig("49 03 56 30 0F B6 42 08 88 44 24 28 48 8B 42 10 48 89 44 24 30 8B 42 18 89 44 24 38", 0);
     mode_site  = find_sig("89 91 50 01 00 00 C3", 0);
+    joker_site = find_sig("83 7B 2C 00 7E 78 48 8B CE E8 ?? ?? ?? ?? 84 C0 75 5E", 0);
     set_site   = find_sig("48 89 5C 24 08 57 48 83 EC 20 8B FA 48 8B D9 48 81 C1 B0 8E 09 00 49 8B D0 E8", 0);
     create_site = find_sig("4C 8B 45 B7 48 8D 55 CF 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 45 CF 48 3B 05", 0);
     hudpost_site = find_sig("48 8D 4C 24 50 E8 ?? ?? ?? ?? 48 8B C8 48 8D 55 C0 E8 ?? ?? ?? ?? 48 8D 4C 24 50", 0);
     audio_site  = find_sig("E8 ?? ?? ?? ?? 48 8B D8 48 85 C0 74 19 48 8B C8 E8 ?? ?? ?? ?? 83 7B 18 01 75 0B B8 01 00 00 00 48 83 C4 20 5B C3 33 C0", 0);
-    acat_log("signatures: cars=%p reset=%p rx=%p mode=%p", cars_site, reset_site, rx_site, mode_site);
+    rt_log("signatures: cars=%p reset=%p rx=%p mode=%p", cars_site, reset_site, rx_site, mode_site);
     if (!cars_site || !reset_site || !rx_site || !mode_site) {
-        acat_log("ERROR: game version not recognized, nothing was modified."); return 0;
+        rt_log("ERROR: game version not recognized, nothing was modified."); return 0;
     }
     uint8_t *getter = find_sig("48 8B 05 ?? ?? ?? ?? C3 CC CC CC CC CC CC CC CC 40 53 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B D9", 0);
     if (getter) gm_global = (uint8_t **)(getter + 7 + *(int32_t *)(getter + 3));
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew);
     if (nt->FileHeader.TimeDateStamp == 0x605cbae3) ingame_vt = (uintptr_t)mod_base + 0x124c2b8;
-    acat_log("game manager: %p, race detection: %s", gm_global, ingame_vt ? "yes" : "no (unknown build)");
+    rt_log("game manager: %p, race detection: %s", gm_global, ingame_vt ? "yes" : "no (unknown build)");
     uint8_t *mem = alloc_near(rx_site, 0x1000);
-    if (!mem) { acat_log("ERROR: no memory near the module."); return 0; }
+    if (!mem) { rt_log("ERROR: no memory near the module."); return 0; }
     sh = (shared_t *)mem;
     sh->laps = ini("Laps", 1);
     uint8_t *rx = mem + 0x100, *md = mem + 0x200;
@@ -307,7 +308,7 @@ static int install(void) {
     sh->gm_global = gm_global;
     sh->spotter_name = find_cstr("AudioSpeechSpotterMonitor");
     sh->codriver_name = find_cstr("CodriverMonitor");
-    acat_log("pace notes: create=%p audio=%p strings=%p/%p", create_site, audio_site, sh->spotter_name, sh->codriver_name);
+    rt_log("pace notes: create=%p audio=%p strings=%p/%p", create_site, audio_site, sh->spotter_name, sh->codriver_name);
     if (create_site && audio_site && gm_global && sh->spotter_name && sh->codriver_name) {
         uint8_t *cd = mem + 0x300;
         memcpy(cd, CD_CAVE, sizeof CD_CAVE);
@@ -328,20 +329,21 @@ static int install(void) {
             int32_t r4 = (int32_t)((hudpost_site + 0x16) - (hp + 22)); memcpy(hp + 18, &r4, 4);
             FlushInstructionCache(GetCurrentProcess(), hp, sizeof HP);
             put_jmp(site, hp, 12);
-            acat_log("RX HUD: spotter send guarded (%p)", site);
-        } else acat_log("RX HUD: spotter send signature missing, risk of a crash with pace notes");
-    } else { sh->pacenotes = 0; acat_log("pace notes: disabled (signatures missing)"); audio_site = NULL; }
+            rt_log("RX HUD: spotter send guarded (%p)", site);
+        } else rt_log("RX HUD: spotter send signature missing, risk of a crash with pace notes");
+    } else { sh->pacenotes = 0; rt_log("pace notes: disabled (signatures missing)"); audio_site = NULL; }
     if (sh->pacenotes && ini("PaceNoteIcons", 1)) install_icons(mem);
     put_jmp(rx_site + 0x15, rx, 7);
+    rt_log("joker rule: %s", joker_site ? "found (no DSQ for a missed joker in rally -> RX mode)" : "not found, you may be disqualified at the finish");
     if (set_site) {
         uint8_t *sc = mem + 0x700;
         memcpy(sc, SET_CAVE, sizeof SET_CAVE); memcpy(sc + 6, &p, 8);   /* p == sh */
         int32_t r5 = (int32_t)((set_site + 6) - (sc + sizeof SET_CAVE)); memcpy(sc + sizeof SET_CAVE - 4, &r5, 4);
         FlushInstructionCache(GetCurrentProcess(), sc, sizeof SET_CAVE);
         put_jmp(set_site, sc, 6);
-        acat_log("rally -> RX: applied when the event is picked (%p)", set_site);
-    } else acat_log("rally -> RX: event picker not found, apply the event settings once to switch it");
-    acat_log("hooks installed (injected code at %p)", mem);
+        rt_log("rally -> RX: applied when the event is picked (%p)", set_site);
+    } else rt_log("rally -> RX: event picker not found, apply the event settings once to switch it");
+    rt_log("hooks installed (injected code at %p)", mem);
     return 1;
 }
 
@@ -350,6 +352,9 @@ static void set_cars(int on) {              /* swaps categories 1 and 2 returned
     uint8_t a = on ? 2 : 1, b = on ? 1 : 2;
     write_code(cars_site + 0x1d, &a, 1); write_code(cars_site + 0x28, &b, 1);
 }
+/* A rally stage has no joker lap, but RX requires one: at the finish of a final the game disqualifies every car
+   that did not take it. In rally -> RX mode the "jokers left > 0" test (jle) becomes a jmp: no joker sanction. */
+static void set_joker(int on) { if (joker_site) { uint8_t op = on ? 0xEB : 0x7E; write_code(joker_site + 4, &op, 1); } }
 static void set_reset(int on) { uint8_t op = on ? 0xEB : 0x75; write_code(reset_site + 0x0c, &op, 1); }
 /* audio: while rally -> RX mode is active, announcements are no longer routed to the RX spotter
    (cmp [gm+18],1 becomes cmp [gm+18],-1) and go to the co-driver's voice instead */
@@ -392,28 +397,28 @@ static DWORD WINAPI worker(LPVOID unused) {
         int c = (GetAsyncKeyState(key_cars) & 0x8000) != 0, r = (GetAsyncKeyState(key_rx) & 0x8000) != 0;
         if (game_focused()) {
             if (c && !prev_c) {
-                if (!allowed) { beep(2); acat_log("F5 refused: only in Custom or Time Trial (mode %d)", sh->mode); }
-                else { cars_on = !cars_on; beep(cars_on); acat_log("mixed classes: %s", cars_on ? "ON" : "OFF"); }
+                if (!allowed) { beep(2); rt_log("F5 refused: only in Custom or Time Trial (mode %d)", sh->mode); }
+                else { cars_on = !cars_on; beep(cars_on); rt_log("mixed classes: %s", cars_on ? "ON" : "OFF"); }
             }
             if (r && !prev_r) {
-                if (!allowed) { beep(2); acat_log("F6 refused: only in Custom or Time Trial (mode %d)", sh->mode); }
-                else { rx_on = !rx_on; beep(rx_on); acat_log("rally -> RX: %s", rx_on ? "ON" : "OFF"); }
+                if (!allowed) { beep(2); rt_log("F6 refused: only in Custom or Time Trial (mode %d)", sh->mode); }
+                else { rx_on = !rx_on; beep(rx_on); rt_log("rally -> RX: %s", rx_on ? "ON" : "OFF"); }
             }
         }
         int o = (GetAsyncKeyState(key_ov) & 0x8000) != 0;
-        if (o && !prev_o && game_focused()) { g_overlay_on = !g_overlay_on; acat_log("banner: %s", g_overlay_on ? "shown" : "hidden"); }
+        if (o && !prev_o && game_focused()) { g_overlay_on = !g_overlay_on; rt_log("banner: %s", g_overlay_on ? "shown" : "hidden"); }
         prev_c = c; prev_r = r; prev_o = o;
         if (++tick % 8 == 0) g_in_race = compute_in_race();
         if (cars_on != g_cars_on || rx_on != g_rx_on || allowed != g_allowed) {
             if (cars_on != g_cars_on || rx_on != g_rx_on) g_flash_until = GetTickCount() + 4000;
             g_cars_on = cars_on; g_rx_on = rx_on; g_allowed = allowed; g_version++;
         }
-        if (allowed != last_allowed) { acat_log("game mode %d: %s", sh->mode, allowed ? "allowed" : "disabled"); last_allowed = allowed; }
+        if (allowed != last_allowed) { rt_log("game mode %d: %s", sh->mode, allowed ? "allowed" : "disabled"); last_allowed = allowed; }
         int want_cars = cars_on && allowed, want_rx = rx_on && allowed;
         if (want_cars != cur_cars) { set_cars(want_cars); cur_cars = want_cars; }
-        if (want_rx != cur_rx) { sh->rx_active = want_rx; if (fix_reset) set_reset(want_rx); if (sh->pacenotes) { set_audio(want_rx); set_icons(want_rx); } cur_rx = want_rx; }
+        if (want_rx != cur_rx) { sh->rx_active = want_rx; set_joker(want_rx); if (fix_reset) set_reset(want_rx); if (sh->pacenotes) { set_audio(want_rx); set_icons(want_rx); } cur_rx = want_rx; }
         if (sh->swaps != last_swaps || sh->swap_refused != last_refused) {
-            acat_log("pace notes: co-driver created %d times, refused %d times (not a stage?)", sh->swaps, sh->swap_refused);
+            rt_log("pace notes: co-driver created %d times, refused %d times (not a stage?)", sh->swaps, sh->swap_refused);
             last_swaps = sh->swaps; last_refused = sh->swap_refused;
         }
     }
@@ -424,13 +429,13 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     self = h; DisableThreadLibraryCalls(h);
     GetModuleFileNameA(h, dir, MAX_PATH); char *s = strrchr(dir, '\\'); if (s) *s = 0;
-    snprintf(log_path, MAX_PATH, "%s\\ACAT.log", dir); snprintf(ini_path, MAX_PATH, "%s\\ACAT.ini", dir);
+    snprintf(log_path, MAX_PATH, "%s\\RallyTogether.log", dir); snprintf(ini_path, MAX_PATH, "%s\\RallyTogether.ini", dir);
     char exe[MAX_PATH]; GetModuleFileNameA(NULL, exe, MAX_PATH);
     const char *base = strrchr(exe, '\\'); base = base ? base + 1 : exe;
     if (_stricmp(base, "dirtrally2.exe") != 0) return TRUE;           /* another program: proxy only */
     DeleteFileA(log_path);
-    acat_log("ACAT-DR2 loaded in %s", exe);
-    if (!ini("Enabled", 1)) { acat_log("disabled in ACAT.ini"); return TRUE; }
+    rt_log("Rally Together loaded in %s", exe);
+    if (!ini("Enabled", 1)) { rt_log("disabled in RallyTogether.ini"); return TRUE; }
     mod_base = (uint8_t *)GetModuleHandleA(NULL);
     mod_size = ((IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew))->OptionalHeader.SizeOfImage;
     if (install()) CloseHandle(CreateThread(NULL, 0, worker, NULL, 0, NULL));

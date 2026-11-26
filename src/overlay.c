@@ -1,5 +1,5 @@
 /*
- * ACAT status banner drawn into the game's image.
+ * Rally Together status banner drawn into the game's image.
  * How it works: we replace the Present entry in the DXGI swapchain vtable (shared by all instances),
  * then every frame we draw the text with ID3D11DeviceContext1::ClearView on a list of rectangles:
  * no shader and no pipeline state to save. The text is rasterized once by GDI (accents included).
@@ -13,7 +13,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
-#include "acat.h"
+#include "plugin.h"
 
 typedef HRESULT (STDMETHODCALLTYPE *Present_t)(IDXGISwapChain *, UINT, UINT);
 typedef HRESULT (STDMETHODCALLTYPE *Present1_t)(IDXGISwapChain1 *, UINT, UINT, const DXGI_PRESENT_PARAMETERS *);
@@ -69,7 +69,7 @@ static void build(UINT W, UINT H) {
     HFONT font = CreateFontW(-fh, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, NONANTIALIASED_QUALITY, 0, L"Arial");
     SelectObject(dc, bmp); SelectObject(dc, font); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(255,255,255));
     struct { const wchar_t *t; int set; } seg[8]; int ns = 0;
-    seg[ns++] = (typeof(seg[0])){ L"ACAT   F5 Mixed car classes: ", 1 };
+    seg[ns++] = (typeof(seg[0])){ L"RALLY TOGETHER   F5 Mixed car classes: ", 1 };
     seg[ns++] = (typeof(seg[0])){ g_cars_on ? L"ON" : L"OFF", g_cars_on && g_allowed ? 2 : 3 };
     seg[ns++] = (typeof(seg[0])){ L"     F6 Rally → RX: ", 1 };
     seg[ns++] = (typeof(seg[0])){ g_rx_on ? L"ON" : L"OFF", g_rx_on && g_allowed ? 2 : 3 };
@@ -135,15 +135,15 @@ static void patch_slot(void **vt, int slot, void *fn, void **orig) {
 /* Creates a dummy swapchain on a hidden window to find the vtable of the DXGI implementation. */
 int overlay_install(void) {
     HMODULE d3d = LoadLibraryA("d3d11.dll");
-    if (!d3d) { acat_log("overlay: d3d11.dll not found"); return 0; }
+    if (!d3d) { rt_log("overlay: d3d11.dll not found"); return 0; }
     PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN create = (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)GetProcAddress(d3d, "D3D11CreateDeviceAndSwapChain");
-    HWND wnd = CreateWindowExA(0, "STATIC", "acat", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    HWND wnd = CreateWindowExA(0, "STATIC", "rallytogether", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
     DXGI_SWAP_CHAIN_DESC sd = {0};
     sd.BufferCount = 1; sd.BufferDesc.Width = 64; sd.BufferDesc.Height = 64; sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.OutputWindow = wnd; sd.SampleDesc.Count = 1; sd.Windowed = TRUE;
     IDXGISwapChain *sc = NULL; ID3D11Device *dev = NULL; ID3D11DeviceContext *ctx = NULL;
     HRESULT hr = create ? create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &sd, &sc, &dev, NULL, &ctx) : E_FAIL;
-    if (FAILED(hr)) { acat_log("overlay: could not create the test swapchain (%08lx)", (unsigned long)hr); DestroyWindow(wnd); return 0; }
+    if (FAILED(hr)) { rt_log("overlay: could not create the test swapchain (%08lx)", (unsigned long)hr); DestroyWindow(wnd); return 0; }
     void **vt = *(void ***)sc;
     patch_slot(vt, 8, (void *)hk_present, (void **)&orig_present);
     IDXGISwapChain1 *sc1 = NULL;
@@ -152,7 +152,7 @@ int overlay_install(void) {
         patch_slot(vt1, 22, (void *)hk_present1, (void **)&orig_present1);
         IDXGISwapChain1_Release(sc1);
     }
-    acat_log("overlay: Present hooked (vtable %p)", vt);
+    rt_log("overlay: Present hooked (vtable %p)", vt);
     ID3D11DeviceContext_Release(ctx); ID3D11Device_Release(dev); IDXGISwapChain_Release(sc); DestroyWindow(wnd);
     return 1;
 }
