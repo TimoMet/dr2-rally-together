@@ -131,9 +131,15 @@ static int compute_in_race(void) {
 }
 
 /* ---------- état partagé avec le code injecté ---------- */
-typedef struct { volatile int32_t rx_active, laps, mode, mode_seen; } shared_t;
+typedef struct {
+    volatile int32_t rx_active, laps, mode, mode_seen;   /* +0x00 +0x04 +0x08 +0x0c */
+    volatile int32_t pacenotes, pad;                     /* +0x10 */
+    void *gm_global;                                     /* +0x18 */
+    const char *spotter_name, *codriver_name;            /* +0x20 +0x28 */
+    volatile int32_t swaps, swap_refused;                /* +0x30 +0x34 */
+} shared_t;
 static shared_t *sh;
-static uint8_t *cars_site, *reset_site, *rx_site, *mode_site;
+static uint8_t *cars_site, *reset_site, *rx_site, *mode_site, *create_site, *audio_site, *hudpost_site;
 
 /* Code injecté au point où le jeu copie chaque événement d'un championnat Custom (rdx = événement). */
 static const uint8_t RX_CAVE[] = {
@@ -166,6 +172,37 @@ static const uint8_t MODE_CAVE[] = {
     0x58, 0xc3                                     /* pop rax ; ret */
 };
 
+/* Code injecté à la création des moniteurs de course : en mode rally -> RX sur une route point à point,
+   la définition « AudioSpeechSpotterMonitor » (spotter RX) instancie « CodriverMonitor » à la place,
+   pour que le copilote lise les notes de la spéciale. Source : asm/cdcave.s. imm64 &sh en 15, 72, 146, 166. */
+static const uint8_t CD_CAVE[] = {
+    0x4c, 0x8b, 0x45, 0xb7, 0x4d, 0x85, 0xc0, 0x0f, 0x84, 0xa5, 0x00, 0x00, 0x00, 0x48, 0xb8, 0x88,
+    0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x83, 0x78, 0x10, 0x00, 0x0f, 0x84, 0x91, 0x00, 0x00,
+    0x00, 0x83, 0x38, 0x00, 0x0f, 0x84, 0x88, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x40, 0x20, 0x4d, 0x89,
+    0xc1, 0x45, 0x8a, 0x11, 0x44, 0x3a, 0x10, 0x75, 0x79, 0x45, 0x84, 0xd2, 0x74, 0x08, 0x49, 0xff,
+    0xc1, 0x48, 0xff, 0xc0, 0xeb, 0xeb, 0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+    0x48, 0x8b, 0x40, 0x18, 0x48, 0x8b, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x48, 0x83, 0x78, 0x18, 0x01,
+    0x75, 0x42, 0x48, 0x8b, 0x80, 0xa8, 0x32, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x36, 0x48, 0x8b,
+    0x00, 0x48, 0x85, 0xc0, 0x74, 0x2e, 0x48, 0x8b, 0x80, 0x88, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0,
+    0x74, 0x22, 0x48, 0x8b, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x1a, 0x83, 0x78, 0x08, 0x02, 0x75, 0x14,
+    0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x4c, 0x8b, 0x40, 0x28, 0xf0, 0xff,
+    0x40, 0x30, 0xeb, 0x0e, 0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xf0, 0xff,
+    0x40, 0x34, 0x48, 0x8d, 0x55, 0xcf, 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+
+/* recherche d'une chaîne terminée par un zéro (et précédée d'un zéro) dans les sections non exécutables */
+static const char *find_cstr(const char *str) {
+    size_t n = strlen(str) + 1;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew);
+    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++, sec++) {
+        if (sec->Characteristics & IMAGE_SCN_MEM_EXECUTE) continue;
+        uint8_t *p = mod_base + sec->VirtualAddress + 1, *end = mod_base + sec->VirtualAddress + sec->Misc.VirtualSize - n;
+        for (; p < end; p++) if (p[-1] == 0 && *p == (uint8_t)str[0] && !memcmp(p, str, n)) return (const char *)p;
+    }
+    return NULL;
+}
+
 static int install(void) {
     cars_site  = find_sig("83 FA 08 77 7A 48 63 C2 4C 8D 05 ?? ?? ?? ?? 41 8B 94 80 ?? ?? ?? ?? 49 03 D0 FF E2 "
                           "B8 01 00 00 00 89 01 48 8B C1 C3 B8 02 00 00 00 89 01 48 8B C1 C3 "
@@ -173,6 +210,9 @@ static int install(void) {
     reset_site = find_sig("48 8B D8 E8 ?? ?? ?? ?? 83 7B 18 01 75 52 48 8B 47 78 48 63 0D", 0);
     rx_site    = find_sig("49 03 56 30 0F B6 42 08 88 44 24 28 48 8B 42 10 48 89 44 24 30 8B 42 18 89 44 24 38", 0);
     mode_site  = find_sig("89 91 50 01 00 00 C3", 0);
+    create_site = find_sig("4C 8B 45 B7 48 8D 55 CF 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 45 CF 48 3B 05", 0);
+    hudpost_site = find_sig("48 8D 4C 24 50 E8 ?? ?? ?? ?? 48 8B C8 48 8D 55 C0 E8 ?? ?? ?? ?? 48 8D 4C 24 50", 0);
+    audio_site  = find_sig("E8 ?? ?? ?? ?? 48 8B D8 48 85 C0 74 19 48 8B C8 E8 ?? ?? ?? ?? 83 7B 18 01 75 0B B8 01 00 00 00 48 83 C4 20 5B C3 33 C0", 0);
     acat_log("signatures : voitures=%p reset=%p rx=%p mode=%p", cars_site, reset_site, rx_site, mode_site);
     if (!cars_site || !reset_site || !rx_site || !mode_site) {
         acat_log("ERREUR : version du jeu non reconnue, rien n'est modifié."); return 0;
@@ -193,8 +233,38 @@ static int install(void) {
     int32_t rel = (int32_t)(ret - (rx + sizeof RX_CAVE)); memcpy(rx + sizeof RX_CAVE - 4, &rel, 4);
     memcpy(md, MODE_CAVE, sizeof MODE_CAVE);
     p = (void *)&sh->mode; memcpy(md + 9, &p, 8);
+    p = (void *)sh;
     FlushInstructionCache(GetCurrentProcess(), mem, 0x1000);
     put_jmp(mode_site, md, 7);
+    /* pace notes : spotter -> copilote à la création des moniteurs */
+    sh->pacenotes = ini("PaceNotes", 1);
+    sh->gm_global = gm_global;
+    sh->spotter_name = find_cstr("AudioSpeechSpotterMonitor");
+    sh->codriver_name = find_cstr("CodriverMonitor");
+    acat_log("pace notes : création=%p audio=%p chaînes=%p/%p", create_site, audio_site, sh->spotter_name, sh->codriver_name);
+    if (create_site && audio_site && gm_global && sh->spotter_name && sh->codriver_name) {
+        uint8_t *cd = mem + 0x300;
+        memcpy(cd, CD_CAVE, sizeof CD_CAVE);
+        static const int imm[] = { 15, 72, 146, 166 };
+        for (int i = 0; i < 4; i++) memcpy(cd + imm[i], &p, 8);   /* p == sh */
+        int32_t r2 = (int32_t)((create_site + 8) - (cd + sizeof CD_CAVE)); memcpy(cd + sizeof CD_CAVE - 4, &r2, 4);
+        FlushInstructionCache(GetCurrentProcess(), cd, sizeof CD_CAVE);
+        put_jmp(create_site, cd, 8);
+        /* Le HUD RX poste un message à la boîte « spotterMonitor », que seul le spotter crée : sans spotter,
+           la recherche renvoie NULL et le jeu plante. On saute l'envoi quand la boîte n'existe pas. */
+        if (hudpost_site) {
+            uint8_t *hp = mem + 0x400, *site = hudpost_site + 0x0a, *call = hudpost_site + 0x11;
+            uint8_t *target = call + 5 + *(int32_t *)(call + 1);
+            static const uint8_t HP[] = { 0x48,0x85,0xC0, 0x74,0x0C, 0x48,0x89,0xC1, 0x48,0x8D,0x55,0xC0,
+                                          0xE8,0,0,0,0, 0xE9,0,0,0,0 };
+            memcpy(hp, HP, sizeof HP);
+            int32_t r3 = (int32_t)(target - (hp + 17)); memcpy(hp + 13, &r3, 4);
+            int32_t r4 = (int32_t)((hudpost_site + 0x16) - (hp + 22)); memcpy(hp + 18, &r4, 4);
+            FlushInstructionCache(GetCurrentProcess(), hp, sizeof HP);
+            put_jmp(site, hp, 12);
+            acat_log("HUD RX : envoi au spotter protégé (%p)", site);
+        } else acat_log("HUD RX : signature d'envoi au spotter absente, risque de plantage avec les pace notes");
+    } else { sh->pacenotes = 0; acat_log("pace notes : désactivées (signatures absentes)"); audio_site = NULL; }
     put_jmp(rx_site + 0x15, rx, 7);
     acat_log("crochets posés (code injecté à %p)", mem);
     return 1;
@@ -206,6 +276,9 @@ static void set_cars(int on) {              /* échange les catégories 1 et 2 r
     write_code(cars_site + 0x1d, &a, 1); write_code(cars_site + 0x28, &b, 1);
 }
 static void set_reset(int on) { uint8_t op = on ? 0xEB : 0x75; write_code(reset_site + 0x0c, &op, 1); }
+/* audio : tant que le mode rally -> RX est actif, les annonces ne sont plus routées vers le spotter RX
+   (cmp [gm+18],1 devient cmp [gm+18],-1) et partent vers la voix du copilote */
+static void set_audio(int on) { if (!audio_site) return; uint8_t imm = on ? 0xFF : 0x01; write_code(audio_site + 0x18, &imm, 1); }
 
 /* bip : petit son synthétisé (winmm), montant = activé, descendant = désactivé, grave = refusé */
 static uint8_t wav[44 + 2 * 22050];
@@ -236,6 +309,7 @@ static DWORD WINAPI worker(LPVOID unused) {
     g_cars_on = cars_on; g_rx_on = rx_on;
     Sleep(2000);
     if (ini("Overlay", 1) >= 0) overlay_install();
+    int last_swaps = 0, last_refused = 0;
     int cur_cars = -1, cur_rx = -1, prev_c = 0, prev_r = 0, last_allowed = -1;
     for (;;) {
         Sleep(30);
@@ -262,7 +336,11 @@ static DWORD WINAPI worker(LPVOID unused) {
         if (allowed != last_allowed) { acat_log("mode de jeu %d : %s", sh->mode, allowed ? "autorisé" : "désactivé"); last_allowed = allowed; }
         int want_cars = cars_on && allowed, want_rx = rx_on && allowed;
         if (want_cars != cur_cars) { set_cars(want_cars); cur_cars = want_cars; }
-        if (want_rx != cur_rx) { sh->rx_active = want_rx; if (fix_reset) set_reset(want_rx); cur_rx = want_rx; }
+        if (want_rx != cur_rx) { sh->rx_active = want_rx; if (fix_reset) set_reset(want_rx); if (sh->pacenotes) set_audio(want_rx); cur_rx = want_rx; }
+        if (sh->swaps != last_swaps || sh->swap_refused != last_refused) {
+            acat_log("pace notes : copilote créé %d fois, refusé %d fois (pas une spéciale ?)", sh->swaps, sh->swap_refused);
+            last_swaps = sh->swaps; last_refused = sh->swap_refused;
+        }
     }
     return 0;
 }
