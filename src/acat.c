@@ -203,6 +203,57 @@ static const char *find_cstr(const char *str) {
     return NULL;
 }
 
+
+/* ---------- pace note icons (build 1.18.130 only) ---------- */
+/* Code injected in the HUD mode switch (Rallycross case): adds the co-driver call HUD element to the
+   Rallycross element list. Source: asm/osdcave.s. imm64: type id at 9 and 60, find-in-list at 19,
+   shared state at 36, find-global at 70, push_back at 97, return address at 116. */
+static const uint8_t OSD_CAVE[] = {
+    0x48, 0x8d, 0x8f, 0x68, 0x02, 0x00, 0x00, 0x48, 0xba, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0x48, 0xb8, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0xff, 0xd0, 0x48, 0x85, 0xc0,
+    0x75, 0x49, 0x48, 0xb8, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x83, 0x38, 0x00, 0x74,
+    0x3a, 0x83, 0x78, 0x10, 0x00, 0x74, 0x34, 0x48, 0x89, 0xf9, 0x48, 0xba, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x11, 0x48, 0xb8, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0xff, 0xd0,
+    0x48, 0x85, 0xc0, 0x74, 0x16, 0x48, 0x8d, 0x8f, 0x68, 0x02, 0x00, 0x00, 0x48, 0x89, 0xc2, 0x48,
+    0xb8, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xff, 0xd0, 0x48, 0x8d, 0x8f, 0x68, 0x02,
+    0x00, 0x00, 0x48, 0xb8, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0xff, 0xe0,
+};
+static uint8_t *osd_hook, *cdui_call; static int32_t cdui_call_orig, cdui_call_global;
+static void put64(uint8_t *at, uint64_t v) { memcpy(at, &v, 8); }
+static void install_icons(uint8_t *mem) {
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew);
+    static const uint8_t HOOK_ORIG[] = { 0x48,0x8D,0x8F,0x68,0x02,0x00,0x00,0xEB,0x22 };
+    static const uint8_t CALL_ORIG[] = { 0xE8,0xD6,0xA9,0xC8,0xFF };
+    if (nt->FileHeader.TimeDateStamp != 0x605cbae3) { acat_log("pace note icons: unknown game build, disabled"); return; }
+    uint8_t *hook = mod_base + 0x180c4a, *call = mod_base + 0x4f6cb5;
+    if (memcmp(hook, HOOK_ORIG, sizeof HOOK_ORIG) || memcmp(call, CALL_ORIG, sizeof CALL_ORIG)) {
+        acat_log("pace note icons: unexpected bytes, disabled"); return;
+    }
+    uint8_t *c = mem + 0x500;
+    memcpy(c, OSD_CAVE, sizeof OSD_CAVE);
+    uint64_t type_id = (uint64_t)(mod_base + 0x15e2064);
+    put64(c + 9, type_id); put64(c + 60, type_id);
+    put64(c + 19, (uint64_t)(mod_base + 0x181800));
+    put64(c + 36, (uint64_t)sh);
+    put64(c + 70, (uint64_t)(mod_base + 0x181790));
+    put64(c + 97, (uint64_t)(mod_base + 0x17a680));
+    put64(c + 116, (uint64_t)(mod_base + 0x180c75));
+    FlushInstructionCache(GetCurrentProcess(), c, sizeof OSD_CAVE);
+    put_jmp(hook, c, 9);
+    osd_hook = hook;
+    /* when the co-driver monitor looks up its HUD element, search all HUD elements instead of the
+       current mode's list only (call 0x181690 -> 0x181790, same arguments) */
+    cdui_call = call;
+    cdui_call_orig = *(int32_t *)(call + 1);
+    cdui_call_global = (int32_t)((mod_base + 0x181790) - (call + 5));
+    acat_log("pace note icons: hooks ready");
+}
+static void set_icons(int on) {
+    if (!cdui_call) return;
+    int32_t rel = on ? cdui_call_global : cdui_call_orig;
+    write_code(cdui_call + 1, &rel, 4);
+}
+
 static int install(void) {
     cars_site  = find_sig("83 FA 08 77 7A 48 63 C2 4C 8D 05 ?? ?? ?? ?? 41 8B 94 80 ?? ?? ?? ?? 49 03 D0 FF E2 "
                           "B8 01 00 00 00 89 01 48 8B C1 C3 B8 02 00 00 00 89 01 48 8B C1 C3 "
@@ -265,6 +316,7 @@ static int install(void) {
             acat_log("RX HUD: spotter send guarded (%p)", site);
         } else acat_log("RX HUD: spotter send signature missing, risk of a crash with pace notes");
     } else { sh->pacenotes = 0; acat_log("pace notes: disabled (signatures missing)"); audio_site = NULL; }
+    if (sh->pacenotes && ini("PaceNoteIcons", 1)) install_icons(mem);
     put_jmp(rx_site + 0x15, rx, 7);
     acat_log("hooks installed (injected code at %p)", mem);
     return 1;
@@ -336,7 +388,7 @@ static DWORD WINAPI worker(LPVOID unused) {
         if (allowed != last_allowed) { acat_log("game mode %d: %s", sh->mode, allowed ? "allowed" : "disabled"); last_allowed = allowed; }
         int want_cars = cars_on && allowed, want_rx = rx_on && allowed;
         if (want_cars != cur_cars) { set_cars(want_cars); cur_cars = want_cars; }
-        if (want_rx != cur_rx) { sh->rx_active = want_rx; if (fix_reset) set_reset(want_rx); if (sh->pacenotes) set_audio(want_rx); cur_rx = want_rx; }
+        if (want_rx != cur_rx) { sh->rx_active = want_rx; if (fix_reset) set_reset(want_rx); if (sh->pacenotes) { set_audio(want_rx); set_icons(want_rx); } cur_rx = want_rx; }
         if (sh->swaps != last_swaps || sh->swap_refused != last_refused) {
             acat_log("pace notes: co-driver created %d times, refused %d times (not a stage?)", sh->swaps, sh->swap_refused);
             last_swaps = sh->swaps; last_refused = sh->swap_refused;
