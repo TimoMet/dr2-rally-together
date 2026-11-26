@@ -1,15 +1,15 @@
 .intel_syntax noprefix
 rx:
   push rax
-  movabs rax, 0x1122334455667788     # &g_shared (patché à l'exécution)
+  movabs rax, 0x1122334455667788     # &g_shared (patched at runtime)
   cmp dword ptr [rax], 0             # g_shared.rx_active
   je 9f
-  mov dword ptr [rdx+0x18], 1        # type d'événement : rallycross
+  mov dword ptr [rdx+0x18], 1        # event type: rallycross
   push rcx
   push r8
-  mov r8d, dword ptr [rax+4]         # g_shared.laps (0 = ne pas toucher)
-  mov rcx, qword ptr [rdx+0x60]      # descripteurs de manche
-  mov eax, dword ptr [rdx+0x70]      # nombre de manches
+  mov r8d, dword ptr [rax+4]         # g_shared.laps (0 = leave untouched)
+  mov rcx, qword ptr [rdx+0x60]      # heat descriptors
+  mov eax, dword ptr [rdx+0x70]      # number of heats
   test eax, eax
   jz 8f
 1:
@@ -20,7 +20,7 @@ rx:
   mov dword ptr [rcx+0x1b4], 0
   test r8d, r8d
   jz 2f
-  mov dword ptr [rcx+0x194], r8d     # nombre de tours
+  mov dword ptr [rcx+0x194], r8d     # number of laps
 2:
   add rcx, 0x210
   dec eax
@@ -30,7 +30,7 @@ rx:
   pop rcx
 9:
   pop rax
-  mov eax, dword ptr [rdx+0x18]      # instructions d'origine
+  mov eax, dword ptr [rdx+0x18]      # original instructions
   mov dword ptr [rsp+0x38], eax
   .byte 0xe9
-  .long 0                            # jmp retour (patché)
+  .long 0                            # jmp back (patched)

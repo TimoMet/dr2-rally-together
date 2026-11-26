@@ -1,19 +1,19 @@
 /*
- * ACAT-DR2 : Any Car Any Track pour DiRT Rally 2.0 (build Steam 1.18.130).
- * Réécriture indépendante, inspirée du mod ACAT de MC (2020-2021).
+ * ACAT-DR2: Any Car Any Track for DiRT Rally 2.0 (Steam build 1.18.130).
+ * Independent rewrite, inspired by MC's ACAT mod (2020-2021).
  *
- *  F5 : classes de voitures croisées (voitures RX en rally, voitures rally en RX)
- *  F6 : rally -> rallycross (course RX sur une spéciale de rally) :
- *       - type d'événement forcé à rallycross,
- *       - manche de type « invalide » (route rally) réglée en finale RX, sinon le jeu plante
- *         ou bloque (il cherche les données qualif/demi/finale propres aux circuits RX),
- *       - nombre de tours (1 par défaut),
- *       - reset : remet sur la route au lieu de la ligne de départ.
- *  Actif seulement en Custom et en Time Trial (pas de défis, carrière, ligues, Racenet).
+ *  F5: mixed car classes (RX cars in rally, rally cars in RX)
+ *  F6: rally -> rallycross (an RX race on a rally stage):
+ *       - event type forced to rallycross,
+ *       - heat of type "invalid" (rally route) set to an RX final, otherwise the game crashes
+ *         or hangs (it looks for the qualifying/semi/final data specific to RX circuits),
+ *       - number of laps (1 by default),
+ *       - reset: puts the car back on the road instead of the start line.
+ *  Only active in Custom and Time Trial (no challenges, career, leagues, Racenet).
  *
- * Chargement : renommer en dinput8.dll dans le dossier du jeu (proxy autonome)
- *              ou en ACAT.asi avec Ultimate ASI Loader.
- * Sous Proton : options de lancement Steam  WINEDLLOVERRIDES="dinput8=n,b" %command%
+ * Loading: rename to dinput8.dll in the game folder (standalone proxy)
+ *          or to ACAT.asi with Ultimate ASI Loader.
+ * Under Proton: Steam launch options  WINEDLLOVERRIDES="dinput8=n,b" %command%
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -44,7 +44,7 @@ HRESULT WINAPI DllRegisterServer(void) { FARPROC f = real("DllRegisterServer"); 
 HRESULT WINAPI DllUnregisterServer(void) { FARPROC f = real("DllUnregisterServer"); return f ? ((HRESULT (WINAPI *)(void))f)() : E_FAIL; }
 LPCVOID WINAPI GetdfDIJoystick(void) { FARPROC f = real("GetdfDIJoystick"); return f ? ((LPCVOID (WINAPI *)(void))f)() : NULL; }
 
-/* ---------- journal et réglages ---------- */
+/* ---------- log and settings ---------- */
 static HMODULE self;
 static char dir[MAX_PATH], log_path[MAX_PATH], ini_path[MAX_PATH];
 void acat_log(const char *fmt, ...) {
@@ -56,7 +56,7 @@ void acat_log(const char *fmt, ...) {
 }
 static int ini(const char *key, int def) { return GetPrivateProfileIntA("ACAT", key, def, ini_path); }
 
-/* ---------- recherche de signatures dans le module du jeu ---------- */
+/* ---------- signature scanning in the game module ---------- */
 static uint8_t *mod_base; static size_t mod_size;
 static uint8_t *find_sig(const char *sig, int nth) {
     uint8_t pat[128]; int msk[128], n = 0;
@@ -85,7 +85,7 @@ static void write_code(uint8_t *at, const void *bytes, size_t n) {
     VirtualProtect(at, n, old, &old);
     FlushInstructionCache(GetCurrentProcess(), at, n);
 }
-static uint8_t *alloc_near(uint8_t *target, size_t size) {   /* à moins de 2 Go pour un jmp rel32 */
+static uint8_t *alloc_near(uint8_t *target, size_t size) {   /* within 2 GB for a jmp rel32 */
     SYSTEM_INFO si; GetSystemInfo(&si);
     uintptr_t gran = si.dwAllocationGranularity, start = ((uintptr_t)target & ~(gran - 1));
     for (uintptr_t d = gran; d < 0x70000000; d += gran) {
@@ -94,22 +94,22 @@ static uint8_t *alloc_near(uint8_t *target, size_t size) {   /* à moins de 2 Go
     }
     return NULL;
 }
-static void put_jmp(uint8_t *from, uint8_t *to, int total_len) {   /* jmp rel32 + NOP de bourrage */
+static void put_jmp(uint8_t *from, uint8_t *to, int total_len) {   /* jmp rel32 + NOP padding */
     uint8_t b[16]; int32_t rel = (int32_t)(to - (from + 5));
     b[0] = 0xE9; memcpy(b + 1, &rel, 4);
     for (int i = 5; i < total_len; i++) b[i] = 0x90;
     write_code(from, b, total_len);
 }
 
-/* ---------- état visible par le bandeau ---------- */
+/* ---------- state visible to the banner ---------- */
 volatile int g_cars_on, g_rx_on, g_allowed;
 static volatile int g_in_race, g_overlay_on = 1; static volatile unsigned g_version; static volatile DWORD g_flash_until;
-static uint8_t **gm_global;                 /* adresse de la variable globale du gestionnaire de jeu */
-static uintptr_t ingame_vt;                 /* vtable de l'état « StateIngame » (build connue seulement) */
+static uint8_t **gm_global;                 /* address of the game manager's global variable */
+static uintptr_t ingame_vt;                 /* vtable of the "StateIngame" state (known build only) */
 int overlay_visible(void) { return g_overlay_on && (!g_in_race || (int)(g_flash_until - GetTickCount()) > 0); }
 unsigned overlay_version(void) { return g_version; }
 static int rd(const void *a, void *out, size_t n) { SIZE_T got = 0; return ReadProcessMemory(GetCurrentProcess(), a, out, n, &got) && got == n; }
-/* En course si le chemin courant de la machine à états du jeu contient l'état StateIngame. */
+/* In a race if the current path of the game's state machine contains the StateIngame state. */
 static int compute_in_race(void) {
     if (!gm_global || !ingame_vt) return 0;
     uint8_t *machine, *coord, *path, *nodes, *sf, *tbl, *tb, *te; uint64_t n;
@@ -130,7 +130,7 @@ static int compute_in_race(void) {
     return 0;
 }
 
-/* ---------- état partagé avec le code injecté ---------- */
+/* ---------- state shared with the injected code ---------- */
 typedef struct {
     volatile int32_t rx_active, laps, mode, mode_seen;   /* +0x00 +0x04 +0x08 +0x0c */
     volatile int32_t pacenotes, pad;                     /* +0x10 */
@@ -141,40 +141,40 @@ typedef struct {
 static shared_t *sh;
 static uint8_t *cars_site, *reset_site, *rx_site, *mode_site, *create_site, *audio_site, *hudpost_site;
 
-/* Code injecté au point où le jeu copie chaque événement d'un championnat Custom (rdx = événement). */
+/* Code injected where the game copies each event of a Custom championship (rdx = event). */
 static const uint8_t RX_CAVE[] = {
-    0x50, 0x48,0xb8, 0,0,0,0,0,0,0,0,              /* push rax ; mov rax,&sh (imm64 en +3) */
+    0x50, 0x48,0xb8, 0,0,0,0,0,0,0,0,              /* push rax ; mov rax,&sh (imm64 at +3) */
     0x83,0x38,0x00, 0x74,0x54,                     /* cmp [rax],0 ; je orig */
-    0xc7,0x42,0x18,0x01,0x00,0x00,0x00,            /* mov [rdx+18],1     type d'événement RX */
+    0xc7,0x42,0x18,0x01,0x00,0x00,0x00,            /* mov [rdx+18],1     RX event type */
     0x51, 0x41,0x50,                               /* push rcx ; push r8 */
-    0x44,0x8b,0x40,0x04,                           /* mov r8d,[rax+4]    tours */
-    0x48,0x8b,0x4a,0x60,                           /* mov rcx,[rdx+60]   manches */
-    0x8b,0x42,0x70, 0x85,0xc0, 0x74,0x38,          /* mov eax,[rdx+70] ; test ; jz fin */
-    0x83,0x79,0x28,0x01, 0x75,0x27,                /* cmp [rcx+28],1 (Invalid) ; jne suivante */
+    0x44,0x8b,0x40,0x04,                           /* mov r8d,[rax+4]    laps */
+    0x48,0x8b,0x4a,0x60,                           /* mov rcx,[rdx+60]   heats */
+    0x8b,0x42,0x70, 0x85,0xc0, 0x74,0x38,          /* mov eax,[rdx+70] ; test ; jz end */
+    0x83,0x79,0x28,0x01, 0x75,0x27,                /* cmp [rcx+28],1 (Invalid) ; jne next */
     0xc7,0x41,0x28,0x04,0x00,0x00,0x00,            /* mov [rcx+28],4     Final */
     0xc7,0x81,0xb0,0x01,0x00,0x00,0x01,0x00,0x00,0x00,
     0xc7,0x81,0xb4,0x01,0x00,0x00,0x00,0x00,0x00,0x00,
-    0x45,0x85,0xc0, 0x74,0x07,                     /* test r8d ; jz suivante */
-    0x44,0x89,0x81,0x94,0x01,0x00,0x00,            /* mov [rcx+194],r8d  tours */
+    0x45,0x85,0xc0, 0x74,0x07,                     /* test r8d ; jz next */
+    0x44,0x89,0x81,0x94,0x01,0x00,0x00,            /* mov [rcx+194],r8d  laps */
     0x48,0x81,0xc1,0x10,0x02,0x00,0x00,            /* add rcx,210 */
-    0xff,0xc8, 0x75,0xc8,                          /* dec eax ; jnz boucle */
+    0xff,0xc8, 0x75,0xc8,                          /* dec eax ; jnz loop */
     0x41,0x58, 0x59,                               /* pop r8 ; pop rcx */
     0x58,                                          /* orig: pop rax */
-    0x8b,0x42,0x18, 0x89,0x44,0x24,0x38,           /* mov eax,[rdx+18] ; mov [rsp+38],eax (instructions d'origine) */
-    0xe9, 0,0,0,0                                  /* jmp retour (rel32 en fin) */
+    0x8b,0x42,0x18, 0x89,0x44,0x24,0x38,           /* mov eax,[rdx+18] ; mov [rsp+38],eax (original instructions) */
+    0xe9, 0,0,0,0                                  /* jmp back (rel32 at the end) */
 };
-/* Code injecté dans le setter du mode de jeu (Custom = 0, Time Trial = 4, ...). */
+/* Code injected into the game mode setter (Custom = 0, Time Trial = 4, ...). */
 static const uint8_t MODE_CAVE[] = {
-    0x89,0x91,0x50,0x01,0x00,0x00,                 /* mov [rcx+150],edx (d'origine) */
-    0x50, 0x48,0xb8, 0,0,0,0,0,0,0,0,              /* push rax ; mov rax,&sh->mode (imm64 en +9) */
+    0x89,0x91,0x50,0x01,0x00,0x00,                 /* mov [rcx+150],edx (original) */
+    0x50, 0x48,0xb8, 0,0,0,0,0,0,0,0,              /* push rax ; mov rax,&sh->mode (imm64 at +9) */
     0x89,0x10,                                     /* mov [rax],edx */
-    0xc7,0x40,0x04,0x01,0x00,0x00,0x00,            /* mov dword [rax+4],1 (mode connu) */
+    0xc7,0x40,0x04,0x01,0x00,0x00,0x00,            /* mov dword [rax+4],1 (mode known) */
     0x58, 0xc3                                     /* pop rax ; ret */
 };
 
-/* Code injecté à la création des moniteurs de course : en mode rally -> RX sur une route point à point,
-   la définition « AudioSpeechSpotterMonitor » (spotter RX) instancie « CodriverMonitor » à la place,
-   pour que le copilote lise les notes de la spéciale. Source : asm/cdcave.s. imm64 &sh en 15, 72, 146, 166. */
+/* Code injected where the race monitors are created: in rally -> RX mode on a point-to-point route,
+   the "AudioSpeechSpotterMonitor" definition (RX spotter) instantiates "CodriverMonitor" instead,
+   so the co-driver reads out the stage's pace notes. Source: asm/cdcave.s. imm64 &sh at 15, 72, 146, 166. */
 static const uint8_t CD_CAVE[] = {
     0x4c, 0x8b, 0x45, 0xb7, 0x4d, 0x85, 0xc0, 0x0f, 0x84, 0xa5, 0x00, 0x00, 0x00, 0x48, 0xb8, 0x88,
     0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x83, 0x78, 0x10, 0x00, 0x0f, 0x84, 0x91, 0x00, 0x00,
@@ -190,7 +190,7 @@ static const uint8_t CD_CAVE[] = {
     0x40, 0x34, 0x48, 0x8d, 0x55, 0xcf, 0xe9, 0x00, 0x00, 0x00, 0x00,
 };
 
-/* recherche d'une chaîne terminée par un zéro (et précédée d'un zéro) dans les sections non exécutables */
+/* looks for a zero-terminated string (preceded by a zero) in the non-executable sections */
 static const char *find_cstr(const char *str) {
     size_t n = strlen(str) + 1;
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew);
@@ -213,17 +213,17 @@ static int install(void) {
     create_site = find_sig("4C 8B 45 B7 48 8D 55 CF 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 45 CF 48 3B 05", 0);
     hudpost_site = find_sig("48 8D 4C 24 50 E8 ?? ?? ?? ?? 48 8B C8 48 8D 55 C0 E8 ?? ?? ?? ?? 48 8D 4C 24 50", 0);
     audio_site  = find_sig("E8 ?? ?? ?? ?? 48 8B D8 48 85 C0 74 19 48 8B C8 E8 ?? ?? ?? ?? 83 7B 18 01 75 0B B8 01 00 00 00 48 83 C4 20 5B C3 33 C0", 0);
-    acat_log("signatures : voitures=%p reset=%p rx=%p mode=%p", cars_site, reset_site, rx_site, mode_site);
+    acat_log("signatures: cars=%p reset=%p rx=%p mode=%p", cars_site, reset_site, rx_site, mode_site);
     if (!cars_site || !reset_site || !rx_site || !mode_site) {
-        acat_log("ERREUR : version du jeu non reconnue, rien n'est modifié."); return 0;
+        acat_log("ERROR: game version not recognized, nothing was modified."); return 0;
     }
     uint8_t *getter = find_sig("48 8B 05 ?? ?? ?? ?? C3 CC CC CC CC CC CC CC CC 40 53 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B D9", 0);
     if (getter) gm_global = (uint8_t **)(getter + 7 + *(int32_t *)(getter + 3));
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew);
     if (nt->FileHeader.TimeDateStamp == 0x605cbae3) ingame_vt = (uintptr_t)mod_base + 0x124c2b8;
-    acat_log("gestionnaire de jeu : %p, détection de course : %s", gm_global, ingame_vt ? "oui" : "non (build inconnue)");
+    acat_log("game manager: %p, race detection: %s", gm_global, ingame_vt ? "yes" : "no (unknown build)");
     uint8_t *mem = alloc_near(rx_site, 0x1000);
-    if (!mem) { acat_log("ERREUR : pas de mémoire près du module."); return 0; }
+    if (!mem) { acat_log("ERROR: no memory near the module."); return 0; }
     sh = (shared_t *)mem;
     sh->laps = ini("Laps", 1);
     uint8_t *rx = mem + 0x100, *md = mem + 0x200;
@@ -236,12 +236,12 @@ static int install(void) {
     p = (void *)sh;
     FlushInstructionCache(GetCurrentProcess(), mem, 0x1000);
     put_jmp(mode_site, md, 7);
-    /* pace notes : spotter -> copilote à la création des moniteurs */
+    /* pace notes: spotter -> co-driver when the monitors are created */
     sh->pacenotes = ini("PaceNotes", 1);
     sh->gm_global = gm_global;
     sh->spotter_name = find_cstr("AudioSpeechSpotterMonitor");
     sh->codriver_name = find_cstr("CodriverMonitor");
-    acat_log("pace notes : création=%p audio=%p chaînes=%p/%p", create_site, audio_site, sh->spotter_name, sh->codriver_name);
+    acat_log("pace notes: create=%p audio=%p strings=%p/%p", create_site, audio_site, sh->spotter_name, sh->codriver_name);
     if (create_site && audio_site && gm_global && sh->spotter_name && sh->codriver_name) {
         uint8_t *cd = mem + 0x300;
         memcpy(cd, CD_CAVE, sizeof CD_CAVE);
@@ -250,8 +250,8 @@ static int install(void) {
         int32_t r2 = (int32_t)((create_site + 8) - (cd + sizeof CD_CAVE)); memcpy(cd + sizeof CD_CAVE - 4, &r2, 4);
         FlushInstructionCache(GetCurrentProcess(), cd, sizeof CD_CAVE);
         put_jmp(create_site, cd, 8);
-        /* Le HUD RX poste un message à la boîte « spotterMonitor », que seul le spotter crée : sans spotter,
-           la recherche renvoie NULL et le jeu plante. On saute l'envoi quand la boîte n'existe pas. */
+        /* The RX HUD posts a message to the "spotterMonitor" mailbox, which only the spotter creates: without a spotter,
+           the lookup returns NULL and the game crashes. We skip the send when the mailbox does not exist. */
         if (hudpost_site) {
             uint8_t *hp = mem + 0x400, *site = hudpost_site + 0x0a, *call = hudpost_site + 0x11;
             uint8_t *target = call + 5 + *(int32_t *)(call + 1);
@@ -262,25 +262,25 @@ static int install(void) {
             int32_t r4 = (int32_t)((hudpost_site + 0x16) - (hp + 22)); memcpy(hp + 18, &r4, 4);
             FlushInstructionCache(GetCurrentProcess(), hp, sizeof HP);
             put_jmp(site, hp, 12);
-            acat_log("HUD RX : envoi au spotter protégé (%p)", site);
-        } else acat_log("HUD RX : signature d'envoi au spotter absente, risque de plantage avec les pace notes");
-    } else { sh->pacenotes = 0; acat_log("pace notes : désactivées (signatures absentes)"); audio_site = NULL; }
+            acat_log("RX HUD: spotter send guarded (%p)", site);
+        } else acat_log("RX HUD: spotter send signature missing, risk of a crash with pace notes");
+    } else { sh->pacenotes = 0; acat_log("pace notes: disabled (signatures missing)"); audio_site = NULL; }
     put_jmp(rx_site + 0x15, rx, 7);
-    acat_log("crochets posés (code injecté à %p)", mem);
+    acat_log("hooks installed (injected code at %p)", mem);
     return 1;
 }
 
-/* ---------- interrupteurs ---------- */
-static void set_cars(int on) {              /* échange les catégories 1 et 2 renvoyées pour les classes */
+/* ---------- switches ---------- */
+static void set_cars(int on) {              /* swaps categories 1 and 2 returned for the classes */
     uint8_t a = on ? 2 : 1, b = on ? 1 : 2;
     write_code(cars_site + 0x1d, &a, 1); write_code(cars_site + 0x28, &b, 1);
 }
 static void set_reset(int on) { uint8_t op = on ? 0xEB : 0x75; write_code(reset_site + 0x0c, &op, 1); }
-/* audio : tant que le mode rally -> RX est actif, les annonces ne sont plus routées vers le spotter RX
-   (cmp [gm+18],1 devient cmp [gm+18],-1) et partent vers la voix du copilote */
+/* audio: while rally -> RX mode is active, announcements are no longer routed to the RX spotter
+   (cmp [gm+18],1 becomes cmp [gm+18],-1) and go to the co-driver's voice instead */
 static void set_audio(int on) { if (!audio_site) return; uint8_t imm = on ? 0xFF : 0x01; write_code(audio_site + 0x18, &imm, 1); }
 
-/* bip : petit son synthétisé (winmm), montant = activé, descendant = désactivé, grave = refusé */
+/* beep: short synthesized sound (winmm), rising = enabled, falling = disabled, low = refused */
 static uint8_t wav[44 + 2 * 22050];
 static void beep(int kind) {
     if (!ini("Sound", 1)) return;
@@ -317,28 +317,28 @@ static DWORD WINAPI worker(LPVOID unused) {
         int c = (GetAsyncKeyState(key_cars) & 0x8000) != 0, r = (GetAsyncKeyState(key_rx) & 0x8000) != 0;
         if (game_focused()) {
             if (c && !prev_c) {
-                if (!allowed) { beep(2); acat_log("F5 refusé : seulement en Custom ou Time Trial (mode %d)", sh->mode); }
-                else { cars_on = !cars_on; beep(cars_on); acat_log("classes croisées : %s", cars_on ? "ON" : "OFF"); }
+                if (!allowed) { beep(2); acat_log("F5 refused: only in Custom or Time Trial (mode %d)", sh->mode); }
+                else { cars_on = !cars_on; beep(cars_on); acat_log("mixed classes: %s", cars_on ? "ON" : "OFF"); }
             }
             if (r && !prev_r) {
-                if (!allowed) { beep(2); acat_log("F6 refusé : seulement en Custom ou Time Trial (mode %d)", sh->mode); }
-                else { rx_on = !rx_on; beep(rx_on); acat_log("rally -> RX : %s", rx_on ? "ON" : "OFF"); }
+                if (!allowed) { beep(2); acat_log("F6 refused: only in Custom or Time Trial (mode %d)", sh->mode); }
+                else { rx_on = !rx_on; beep(rx_on); acat_log("rally -> RX: %s", rx_on ? "ON" : "OFF"); }
             }
         }
         int o = (GetAsyncKeyState(key_ov) & 0x8000) != 0;
-        if (o && !prev_o && game_focused()) { g_overlay_on = !g_overlay_on; acat_log("bandeau : %s", g_overlay_on ? "affiché" : "masqué"); }
+        if (o && !prev_o && game_focused()) { g_overlay_on = !g_overlay_on; acat_log("banner: %s", g_overlay_on ? "shown" : "hidden"); }
         prev_c = c; prev_r = r; prev_o = o;
         if (++tick % 8 == 0) g_in_race = compute_in_race();
         if (cars_on != g_cars_on || rx_on != g_rx_on || allowed != g_allowed) {
             if (cars_on != g_cars_on || rx_on != g_rx_on) g_flash_until = GetTickCount() + 4000;
             g_cars_on = cars_on; g_rx_on = rx_on; g_allowed = allowed; g_version++;
         }
-        if (allowed != last_allowed) { acat_log("mode de jeu %d : %s", sh->mode, allowed ? "autorisé" : "désactivé"); last_allowed = allowed; }
+        if (allowed != last_allowed) { acat_log("game mode %d: %s", sh->mode, allowed ? "allowed" : "disabled"); last_allowed = allowed; }
         int want_cars = cars_on && allowed, want_rx = rx_on && allowed;
         if (want_cars != cur_cars) { set_cars(want_cars); cur_cars = want_cars; }
         if (want_rx != cur_rx) { sh->rx_active = want_rx; if (fix_reset) set_reset(want_rx); if (sh->pacenotes) set_audio(want_rx); cur_rx = want_rx; }
         if (sh->swaps != last_swaps || sh->swap_refused != last_refused) {
-            acat_log("pace notes : copilote créé %d fois, refusé %d fois (pas une spéciale ?)", sh->swaps, sh->swap_refused);
+            acat_log("pace notes: co-driver created %d times, refused %d times (not a stage?)", sh->swaps, sh->swap_refused);
             last_swaps = sh->swaps; last_refused = sh->swap_refused;
         }
     }
@@ -352,10 +352,10 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     snprintf(log_path, MAX_PATH, "%s\\ACAT.log", dir); snprintf(ini_path, MAX_PATH, "%s\\ACAT.ini", dir);
     char exe[MAX_PATH]; GetModuleFileNameA(NULL, exe, MAX_PATH);
     const char *base = strrchr(exe, '\\'); base = base ? base + 1 : exe;
-    if (_stricmp(base, "dirtrally2.exe") != 0) return TRUE;           /* autre programme : proxy seulement */
+    if (_stricmp(base, "dirtrally2.exe") != 0) return TRUE;           /* another program: proxy only */
     DeleteFileA(log_path);
-    acat_log("ACAT-DR2 chargé dans %s", exe);
-    if (!ini("Enabled", 1)) { acat_log("désactivé dans ACAT.ini"); return TRUE; }
+    acat_log("ACAT-DR2 loaded in %s", exe);
+    if (!ini("Enabled", 1)) { acat_log("disabled in ACAT.ini"); return TRUE; }
     mod_base = (uint8_t *)GetModuleHandleA(NULL);
     mod_size = ((IMAGE_NT_HEADERS *)(mod_base + ((IMAGE_DOS_HEADER *)mod_base)->e_lfanew))->OptionalHeader.SizeOfImage;
     if (install()) CloseHandle(CreateThread(NULL, 0, worker, NULL, 0, NULL));
