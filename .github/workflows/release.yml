@@ -55,6 +55,6 @@ jobs:
 
           **Multiplayer**: every player installs the mod and sets the same switches before the race (F6 on, F8 the same for everyone).
 
-          Custom events and private sessions only. Game version 1.18.130 (Steam).
+          Custom events and private sessions only. Tested with game version 1.18.130 (Steam).
           NOTES
           gh release create "$VERSION" "$ZIP" --target "$GITHUB_SHA" --title "Rally Together $VERSION" --notes-file notes.md --generate-notes
