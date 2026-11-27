@@ -1,0 +1,60 @@
+# Builds the plugin on every push to main (compile check, the DLL is kept as a workflow artifact)
+# and publishes a GitHub release either when a version tag (v1.2.3) is pushed, or from the Actions tab:
+# "Build and release" -> "Run workflow" -> type the version (for example v0.2.0).
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (for example v0.2.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the MinGW-w64 cross-compiler
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Package
+        run: |
+          name="RallyTogether-${VERSION//\//-}"
+          mkdir -p "dist/$name"
+          cp build/dinput8.dll RallyTogether.ini README.md "dist/$name/"
+          if [ -f LICENSE ]; then cp LICENSE "dist/$name/"; fi
+          (cd dist && zip -r "$name.zip" "$name")
+          echo "ZIP=dist/$name.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RallyTogether
+          path: ${{ env.ZIP }}
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          **Install**: unzip and copy `dinput8.dll` and `RallyTogether.ini` next to `dirtrally2.exe`.
+          On Linux / Proton, set the Steam launch option `WINEDLLOVERRIDES="dinput8=n,b" %command%`.
+
+          **Multiplayer**: every player installs the mod and sets the same switches before the race (F6 on, F8 the same for everyone).
+
+          Custom events and private sessions only. Game version 1.18.130 (Steam).
+          NOTES
+          gh release create "$VERSION" "$ZIP" --target "$GITHUB_SHA" --title "Rally Together $VERSION" --notes-file notes.md --generate-notes
