@@ -34,7 +34,8 @@ jobs:
         run: |
           name="RallyTogether-${VERSION//\//-}"
           mkdir -p "dist/$name"
-          cp build/dinput8.dll RallyTogether.ini README.md "dist/$name/"
+          cp build/dinput8.dll RallyTogether.ini "dist/$name/"
+          if [ -f README.md ]; then cp README.md "dist/$name/"; fi
           if [ -f LICENSE ]; then cp LICENSE "dist/$name/"; fi
           (cd dist && zip -r "$name.zip" "$name")
           echo "ZIP=dist/$name.zip" >> "$GITHUB_ENV"
